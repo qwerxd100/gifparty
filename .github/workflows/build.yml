@@ -28,7 +28,7 @@ jobs:
           useradd -m builder && cp -r . /home/builder/gifparty && chown -R builder /home/builder/gifparty
           su builder -c 'cd ~/gifparty && makepkg'
           pacman -U --noconfirm /home/builder/gifparty/gifparty-*.pkg.tar.*
-          gifparty --help
+          QT_QPA_PLATFORM=offscreen gifparty --help
       - uses: actions/upload-artifact@v7
         with:
           name: gifparty-linux

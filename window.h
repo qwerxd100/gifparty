@@ -80,6 +80,9 @@ public:
         connect(&moveTimer, &QTimer::timeout, this, [this] { sendMoves(); });
         seriesTimer.setSingleShot(true);
         connect(&seriesTimer, &QTimer::timeout, this, [this] { nextInSeries(); });
+        playerTimer.setInterval(250);
+        connect(&playerTimer, &QTimer::timeout, this, [this] { showPlayer(); });
+        playerTimer.start();
         connect(&hovering, &QTimer::timeout, this, [this] { startPreview(); });
         updater.onChange = [this] { showUpdate(); };
         updater.onSay = [this](const QString &text) { say(text); };
@@ -116,6 +119,26 @@ public:
         }
         if (const Card *c = library.find(url)) playCard(*c);
         else playLink(url, false);
+    }
+    // Once more what I sent last.
+    void playAgain() {
+        const auto recent = library.view("recent");
+        if (recent.isEmpty()) return say(T("Ты ещё ничего не отправлял", "You have not sent anything yet", "Ти ще нічого не надсилав"));
+        playUrl(recent.first().url);
+    }
+    // Takes the newest of mine off the friends' screens. What friends sent is not taken away one by one.
+    void removeLast() {
+        int last = 0;
+        for (auto it = items.cbegin(); it != items.cend(); ++it) if (it->play.mine) last = std::max(last, it.key());
+        if (last) removeGif(last);
+    }
+    // A folder of the library; empty: the favourites.
+    void playRandom(const QString &folder) {
+        QList<Card> cards = library.view(folder.isEmpty() ? QString("fav") : "folder:" + folder);
+        if (cards.isEmpty()) return say(T("Там пусто: ", "Nothing there: ", "Там порожньо: ") + (folder.isEmpty() ? T("Избранное", "Favourites", "Обране") : folder));
+        const auto recent = library.view("recent");
+        if (cards.size() > 1 && !recent.isEmpty()) cards.removeIf([&](const Card &c) { return c.url == recent.first().url; }); // not the same twice in a row
+        playUrl(cards[QRandomGenerator::global()->bounded(cards.size())].url);
     }
     void clearScreen() {
         endSeries(false);
@@ -205,6 +228,7 @@ private:
         Card card;
         qint64 at = -1; // -1: the server has not said "start" yet
         QPointer<Overlay> overlay;
+        struct { qint64 when = -1, ms = 0; bool paused = false; } moment{}; // the sender's last pause or jump; -1: none
     };
 
     // ---- layout ----
@@ -234,6 +258,7 @@ private:
         right->addWidget(buildComposer());
         right->addSpacing(4);
         right->addWidget(pages, 1);
+        right->addWidget(buildPlayer());
         right->addLayout(buildNews());
         middle->addLayout(right, 1);
         setCentralWidget(root);
@@ -622,7 +647,9 @@ private:
         kinds = new QButtonGroup(w);
         const QString names[] = {T("Все", "All", "Усі"), "GIF", T("Видео", "Video", "Відео"), T("Звук", "Sound", "Звук")};
         for (int i = 0; i < 4; ++i) row->addWidget(chip(kinds, i, names[i]));
-        stickers = new QCheckBox(T("Прозрачные", "Transparent", "Прозорі"));
+        wanted = new QButtonGroup(w); // what to search for
+        const QString things[] = {"GIF", T("Прозрачные", "Transparent", "Прозорі"), T("Видео", "Video", "Відео"), T("Звуки", "Sounds", "Звуки")};
+        for (int i = 0; i < 4; ++i) row->addWidget(chip(wanted, i, things[i]));
         ideas = new QWidget;
         auto *words = new QHBoxLayout(ideas);
         words->setContentsMargins(0, 0, 0, 0);
@@ -636,18 +663,20 @@ private:
             words->addWidget(b);
         }
         ideas->hide();
-        stickers->hide();
-        row->addWidget(ideas);
         row->addStretch();
-        row->addWidget(stickers);
         kinds->button(0)->setChecked(true);
         connect(kinds, &QButtonGroup::idClicked, this, [this] { fillCards(); });
-        connect(stickers, &QCheckBox::toggled, this, [this] { if (view == "search") search(); });
+        wanted->button(0)->setChecked(true);
+        connect(wanted, &QButtonGroup::idClicked, this, [this] { search(); });
         col->addLayout(row);
 
         heading = new QLabel;
         heading->setObjectName("heading");
-        col->addWidget(heading);
+        heading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // long words do not widen the window
+        auto *top = new QHBoxLayout;
+        top->addWidget(heading, 1);
+        top->addWidget(ideas);
+        col->addLayout(top);
         empty = new QLabel;
         empty->setObjectName("hint");
         empty->setWordWrap(true);
@@ -707,7 +736,7 @@ private:
     // A small animated version of a found card, or nothing.
     static QUrl previewUrl(const QString &url) {
         static const QRegularExpression tenor(R"(^(https://media\d*\.tenor\.com/[\w-]{11}AAAA)([di])(/[^/]+\.gif)$)");
-        static const QRegularExpression giphy(R"(^(https://media\d*\.giphy\.com/.+/)giphy(-downsized)?\.gif)");
+        static const QRegularExpression giphy(R"(^(https://media\d*\.giphy\.com/.+/)(?:giphy(?:-downsized)?\.gif|(?:giphy\d+p|source)\.mp4))");
         if (const auto m = tenor.match(url); m.hasMatch()) return QUrl(m.captured(1) + (m.captured(2) == "i" ? "j" : "M") + m.captured(3));
         if (const auto m = giphy.match(url); m.hasMatch()) return QUrl(m.captured(1) + "200w.gif");
         return url.startsWith("file:") && url.endsWith(".gif", Qt::CaseInsensitive) ? QUrl(url) : QUrl();
@@ -805,6 +834,12 @@ private:
         form->addRow(T("Горячие клавиши", "Hotkeys", "Гарячі клавіші"), hint(Hotkeys::Supported
             ? T("Правый клик по карточке → «Назначить клавишу». Ctrl+Shift+Backspace убирает всё с экрана.", "Right-click a card → “Set a key”. Ctrl+Shift+Backspace clears the screen.", "Правий клік по картці → «Призначити клавішу». Ctrl+Shift+Backspace прибирає все з екрана.")
             : T("На Linux клавиши назначает сама система. Правый клик по карточке → «Скопировать команду для клавиши». Команда gifparty --clear убирает всё с экрана.", "On Linux the system sets the keys. Right-click a card → “Copy the command for a key”. The command gifparty --clear clears the screen.", "На Linux клавіші призначає сама система. Правий клік по картці → «Скопіювати команду для клавіші». Команда gifparty --clear прибирає все з екрана.")));
+        form->addRow(T("Повторить последнюю", "Send the last one again", "Повторити останню"), keyButton("again"));
+        form->addRow(T("Убрать мою последнюю", "Remove my last one", "Прибрати мою останню"), keyButton("remove-last"));
+        randomFrom = new QComboBox;
+        randomFrom->setAccessibleName(T("Откуда брать случайную", "Where the random one comes from", "Звідки брати випадкову"));
+        connect(randomFrom, &QComboBox::activated, this, [this] { settings.setValue("randomFrom", randomFrom->currentData()); });
+        form->addRow(T("Случайная из папки", "A random one from a folder", "Випадкова з папки"), pair(randomFrom, keyButton("random")));
         return w;
     }
 
@@ -984,7 +1019,13 @@ private:
         if (key.isEmpty() || key == "newfolder") return;
         view = key;
         fillSidebar();
-        if (key == "settings") pages->setCurrentIndex(SettingsPage);
+        if (key == "settings") {
+            randomFrom->clear(); // the folders may have changed
+            randomFrom->addItem(T("Избранное", "Favourites", "Обране"), QString());
+            for (const QString &f : library.folders) randomFrom->addItem(f, f);
+            randomFrom->setCurrentIndex(std::max(0, randomFrom->findData(settings.value("randomFrom").toString())));
+            pages->setCurrentIndex(SettingsPage);
+        }
         else if (key == "channel") pages->setCurrentIndex(ChannelPage);
         else {
             pages->setCurrentIndex(CardsPage);
@@ -996,18 +1037,19 @@ private:
     void fillCards() {
         stopPreview();
         const bool searching = view == "search";
-        QList<QWidget *> tools{stickers, ideas}, filters;
+        QList<QWidget *> tools{ideas}, filters;
+        for (auto *b : wanted->buttons()) tools << b;
         for (auto *b : kinds->buttons()) filters << b;
         if (!searching) tools.swap(filters);
         for (auto *x : filters) x->hide(); // first: both rows at once would make the window wider
         for (auto *x : tools) x->show();
         const QHash<QString, QString> names{{"recent", T("Недавно играло", "Last played", "Нещодавно грало")}, {"fav", T("Избранное", "Favourites", "Обране")}, {"sounds", T("Звуки", "Sounds", "Звуки")},
                                             {"here", T("Играло в канале", "Played in the channel", "Грало в каналі")}};
-        const QString site = foundAt == Tenor ? T(" на Tenor", " on Tenor", " на Tenor") : ", powered by GIPHY";
+        const QString site = foundAt == Tenor ? T(" на Tenor", " on Tenor", " на Tenor") : foundAt == MyInstants ? T(" на MyInstants", " on MyInstants", " на MyInstants") : QString(", powered by GIPHY");
         heading->setText(!searching ? names.value(view, view.mid(7)) : (foundFor.isEmpty() ? T("Сейчас популярно", "Popular now", "Зараз популярно") : "«" + foundFor + "»") + site);
         const QList<Card> all = searching ? found : view == "here" ? played : library.view(view);
-        const char *wanted[] = {"", "gif", "video", "sound"};
-        const QString kind = searching ? "" : wanted[kinds->checkedId()];
+        const char *filter[] = {"", "gif", "video", "sound"};
+        const QString kind = searching ? "" : filter[kinds->checkedId()];
         const int scroll = list->verticalScrollBar()->value();
         shown.clear();
         list->clear();
@@ -1070,11 +1112,7 @@ private:
         } else {
             menu.addAction(T("Скопировать команду для клавиши", "Copy the command for a key", "Скопіювати команду для клавіші"), this, [=, this] {
                 change(c, [](Card &) {}); // so that the command finds the card with its title and kind
-                const QString app = QCoreApplication::applicationFilePath(), url = shellSafe(c.url);
-                QApplication::clipboard()->setText(qgetenv("XDG_CURRENT_DESKTOP").contains("niri")
-                    ? QString("Mod+F6 { spawn \"%1\" \"--play\" \"%2\"; }").arg(app, url)
-                    : QString("'%1' --play '%2'").arg(app, url));
-                say(T("Команда скопирована: вставь её в настройки клавиш своей системы", "Command copied: paste it into your system’s key settings", "Команду скопійовано: встав її в налаштування клавіш своєї системи"));
+                copyCommand({"--play", c.url});
             });
         }
         if (!c.url.startsWith("file:"))
@@ -1114,13 +1152,12 @@ private:
         return name;
     }
 
-    void askHotkey(const Card &c) {
+    bool askKeys(QString &keys) {
         QDialog d(this);
         d.setWindowTitle(T("Горячая клавиша", "Hotkey", "Гаряча клавіша"));
         auto *col = new QVBoxLayout(&d);
         col->addWidget(hint(T("F1–F24 или сочетание с Ctrl, Alt или Win. Пустое поле убирает клавишу.", "F1–F24, or a combination with Ctrl, Alt or Win. An empty field removes the key.", "F1–F24 або поєднання з Ctrl, Alt чи Win. Порожнє поле прибирає клавішу.")));
-        const Card *mine = library.find(c.url);
-        auto *edit = new QKeySequenceEdit(QKeySequence(mine ? mine->hotkey : QString(), QKeySequence::PortableText));
+        auto *edit = new QKeySequenceEdit(QKeySequence(keys, QKeySequence::PortableText));
         edit->setMaximumSequenceLength(1);
         edit->setClearButtonEnabled(true);
         col->addWidget(edit);
@@ -1128,13 +1165,19 @@ private:
         connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
         col->addWidget(buttons);
-        if (d.exec() != QDialog::Accepted) return;
-        const QString keys = edit->keySequence().toString(QKeySequence::PortableText);
-        for (Card &other : library.cards) if (!keys.isEmpty() && other.hotkey == keys) other.hotkey.clear();
+        if (d.exec() != QDialog::Accepted) return false;
+        keys = edit->keySequence().toString(QKeySequence::PortableText);
+        return true;
+    }
+    void askHotkey(const Card &c) {
+        const Card *mine = library.find(c.url);
+        QString keys = mine ? mine->hotkey : QString();
+        if (!askKeys(keys)) return;
+        freeKeys(keys);
         change(c, [=](Card &k) { k.hotkey = keys; });
         if (!registerHotkeys().contains(keys)) return;
         change(c, [](Card &k) { k.hotkey.clear(); });
-        say(T("Клавиша ", "The key ", "Клавіша ") + keys + T(" не подходит или занята другой программой", " does not fit or is taken by another program", " не підходить або зайнята іншою програмою"));
+        sayTaken(keys);
     }
     // Returns the keys that could not be taken.
     QStringList registerHotkeys() {
@@ -1142,12 +1185,61 @@ private:
         if (!Hotkeys::Supported) return failed;
         hotkeys.clear();
         hotkeys.add("Ctrl+Shift+Backspace", [this] { clearScreen(); });
+        const auto own = [&](const char *name, std::function<void()> action) {
+            const QString keys = settings.value(QString("keys/") + name).toString();
+            if (!keys.isEmpty() && !hotkeys.add(keys, std::move(action))) failed << keys;
+        };
+        own("again", [this] { playAgain(); });
+        own("remove-last", [this] { removeLast(); });
+        own("random", [this] { playRandom(settings.value("randomFrom").toString()); });
         for (const Card &c : library.cards)
             if (!c.hotkey.isEmpty() && !hotkeys.add(c.hotkey, [this, url = c.url] { playUrl(url); })) failed << c.hotkey;
         return failed;
     }
 
-    static QString shellSafe(QString url) { return url.replace("'", "%27").replace("\"", "%22").replace("\\", "%5C"); }
+    // For the key settings of a Linux desktop: a line for niri's config, or a command for the others.
+    static QString command(const QStringList &args, bool niri) {
+        QStringList words;
+        for (QString a : QStringList{QCoreApplication::applicationFilePath()} + args)
+            words << (niri ? "\"" + a.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" : "'" + a.replace("'", "'\\''") + "'");
+        return niri ? "Mod+F6 { spawn " + words.join(' ') + "; }" : words.join(' ');
+    }
+    void copyCommand(const QStringList &args) {
+        QApplication::clipboard()->setText(command(args, qgetenv("XDG_CURRENT_DESKTOP").contains("niri")));
+        say(T("Команда скопирована: вставь её в настройки клавиш своей системы", "Command copied: paste it into your system’s key settings", "Команду скопійовано: встав її в налаштування клавіш своєї системи"));
+    }
+    // The program's own actions that can have a key; `name` is both the setting and the command.
+    QWidget *keyButton(const QString &name) {
+        auto *b = new QPushButton;
+        const auto label = [this, b, name] {
+            const QString keys = settings.value("keys/" + name).toString();
+            b->setText(!Hotkeys::Supported ? T("Скопировать команду", "Copy the command", "Скопіювати команду") : keys.isEmpty() ? T("Назначить клавишу…", "Set a key…", "Призначити клавішу…") : keys);
+        };
+        label();
+        connect(b, &QPushButton::clicked, this, [=, this] {
+            if (!Hotkeys::Supported) return copyCommand(name == "random" ? QStringList{"--random", randomFrom->currentData().toString()} : QStringList{"--" + name});
+            QString keys = settings.value("keys/" + name).toString();
+            if (!askKeys(keys)) return;
+            freeKeys(keys);
+            settings.setValue("keys/" + name, keys);
+            if (registerHotkeys().contains(keys)) {
+                settings.remove("keys/" + name);
+                sayTaken(keys);
+            }
+            saveLibrary();
+            QTimer::singleShot(0, this, [this] { rebuild(); }); // another button may have lost this key
+        });
+        return b;
+    }
+    // One key does one thing.
+    void freeKeys(const QString &keys) {
+        if (keys.isEmpty()) return;
+        for (Card &other : library.cards) if (other.hotkey == keys) other.hotkey.clear();
+        for (const char *name : {"again", "remove-last", "random"}) if (settings.value(QString("keys/") + name) == keys) settings.remove(QString("keys/") + name);
+    }
+    void sayTaken(const QString &keys) {
+        say(T("Клавиша ", "The key ", "Клавіша ") + keys + T(" не подходит или занята другой программой", " does not fit or is taken by another program", " не підходить або зайнята іншою програмою"));
+    }
 
     // ---- search ----
 
@@ -1173,20 +1265,30 @@ private:
             pages->setCurrentIndex(CardsPage);
             fillCards();
         }
-        ask(words, apiKey().isEmpty() ? Tenor : GiphyApi, ++searchId);
+        ask(words, sources(), ++searchId);
+    }
+    enum Thing { Gifs, Stickers, Clips, Sounds }; // the buttons over the cards
+    enum Source { GiphyApi, Tenor, GiphySite, MyInstants };
+    QList<Source> sources() const {
+        switch (wanted->checkedId()) {
+        case Clips: return {GiphySite}; // with sound, and plays without yt-dlp
+        case Sounds: return {MyInstants};
+        default: return apiKey().isEmpty() ? QList{Tenor, GiphySite} : QList{GiphyApi, Tenor, GiphySite};
+        }
     }
     // One place after another until something is found.
-    enum Source { GiphyApi, Tenor, GiphySite, NoSource };
-    void ask(const QString &words, int from, int mine, const QString &trouble = {}) {
-        if (from == NoSource) {
+    void ask(const QString &words, QList<Source> places, int mine, const QString &trouble = {}) {
+        if (places.isEmpty()) {
             found.clear();
             foundFor = words;
             if (view == "search") fillCards();
             return say(trouble.isEmpty() ? T("Ничего не нашлось", "Nothing found", "Нічого не знайшлося") : trouble);
         }
-        const bool clear = stickers->isChecked();
-        const QUrl url = from == GiphyApi ? giphySearch(words) : from == Tenor ? tenorSearch(words, clear) : giphySite(words, clear);
-        if (url.isEmpty()) return ask(words, from + 1, mine, trouble);
+        const Source from = places.takeFirst();
+        const int thing = wanted->checkedId();
+        const QUrl url = from == GiphyApi ? giphySearch(words) : from == Tenor ? tenorSearch(words, thing == Stickers)
+                       : from == MyInstants ? soundSearch(words) : giphySite(words, thing == Stickers ? "stickers" : thing == Clips ? "clips" : "gifs");
+        if (url.isEmpty()) return ask(words, places, mine, trouble);
         QNetworkRequest req(url);
         req.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
         req.setTransferTimeout(8000);
@@ -1201,8 +1303,8 @@ private:
                 problem = from == GiphyApi && (code == 401 || code == 403) ? T("Giphy не принял ключ, проверь его в настройках", "Giphy rejected the key, check it in Settings", "Giphy не прийняв ключ, перевір його в налаштуваннях")
                         : T("Поиск не удался: нет связи", "Search failed: no connection", "Пошук не вдався: немає зв’язку");
             const QByteArray answer = r->error() ? QByteArray() : r->readAll();
-            const QList<Card> cards = from == GiphyApi ? parseGiphy(answer) : from == Tenor ? parseTenor(answer) : parseGiphySite(answer);
-            if (cards.isEmpty()) return ask(words, from + 1, mine, problem);
+            const QList<Card> cards = from == GiphyApi ? parseGiphy(answer) : from == Tenor ? parseTenor(answer) : from == MyInstants ? parseSounds(answer) : parseGiphySite(answer);
+            if (cards.isEmpty()) return ask(words, places, mine, problem);
             found = cards;
             foundFor = words;
             foundAt = from;
@@ -1212,7 +1314,7 @@ private:
         });
     }
     QUrl giphySearch(const QString &words) const {
-        QUrl url(QString("https://api.giphy.com/v1/%1/%2").arg(stickers->isChecked() ? "stickers" : "gifs", words.isEmpty() ? "trending" : "search"));
+        QUrl url(QString("https://api.giphy.com/v1/%1/%2").arg(wanted->checkedId() == Stickers ? "stickers" : "gifs", words.isEmpty() ? "trending" : "search"));
         QUrlQuery q;
         q.addQueryItem("api_key", QUrl::toPercentEncoding(apiKey()));
         if (!words.isEmpty()) q.addQueryItem("q", QUrl::toPercentEncoding(words));
@@ -1248,10 +1350,23 @@ private:
         }
         return cards;
     }
-    static QUrl giphySite(const QString &words, bool transparent) {
-        if (words.isEmpty()) return QUrl(transparent ? "https://giphy.com/trending-stickers" : "https://giphy.com/trending-gifs");
+    static QUrl giphySite(const QString &words, const QString &thing) { // gifs, stickers or clips
+        if (words.isEmpty()) return QUrl("https://giphy.com/trending-" + thing);
         const QString name = slug(words);
-        return name.isEmpty() ? QUrl() : QUrl("https://giphy.com/search/" + name + (transparent ? "-stickers" : ""));
+        return name.isEmpty() ? QUrl() : QUrl("https://giphy.com/search/" + name + (thing == "gifs" ? QString() : "-" + thing));
+    }
+    static QUrl soundSearch(const QString &words) {
+        return QUrl(words.isEmpty() ? QString("https://www.myinstants.com/en/index/us/") : "https://www.myinstants.com/en/search/?name=" + QUrl::toPercentEncoding(words));
+    }
+    // shortcut: reads the page's markup, like parseTenor.
+    static QList<Card> parseSounds(const QByteArray &page) {
+        static const QRegularExpression sound(R"re(play\('(/media/sounds/[^'"<>]+)'.*?class="instant-link[^"]*">([^<]*)<)re", QRegularExpression::DotMatchesEverythingOption);
+        QList<Card> cards;
+        for (auto it = sound.globalMatch(QString::fromUtf8(page)); it.hasNext();) {
+            const auto m = it.next();
+            cards << Card{"https://www.myinstants.com" + m.captured(1), QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText().trimmed().left(100), "sound"};
+        }
+        return cards;
     }
     // shortcut: reads giphy.com's own markup, like parseTenor. The page carries the list as JSON inside a JavaScript string.
     static QList<Card> parseGiphySite(const QByteArray &page) {
@@ -1277,7 +1392,10 @@ private:
             const auto o = v.toObject(), images = o["images"].toObject();
             QString gif = images["downsized"]["url"].toString();
             if (gif.isEmpty()) gif = images["original"]["url"].toString();
-            const Card c{gif, o["title"].toString().left(100), "gif", {}, {}, false, 0, images["fixed_width_still"]["url"].toString()};
+            const auto films = o["video"]["assets"].toObject(); // a clip with sound
+            for (const char *size : {"source", "360p", "720p", "480p"}) // the last one there is wins
+                if (const QString film = films[size]["url"].toString(); !film.isEmpty()) gif = film;
+            const Card c{gif, o["title"].toString().left(100), films.isEmpty() ? "gif" : "video", {}, {}, false, 0, images["fixed_width_still"]["url"].toString()};
             if (urlAllowed(QUrl(c.url))) cards << c;
         }
         return cards;
@@ -1421,6 +1539,11 @@ private:
             items[id].play.look.pos = pos;
             if (items[id].overlay) items[id].overlay->moveTo(pos);
         };
+        client.onSeek = [this](int id, bool paused, qint64 ms) {
+            if (!items.contains(id)) return;
+            items[id].moment = {client.now(), ms, paused};
+            catchUp(id);
+        };
         client.onStop = [this](int id) {
             delete items.take(id).overlay.data();
             coverGifs();
@@ -1471,6 +1594,7 @@ private:
                     refresh();
                 });
             };
+        if (!item.play.mine && people > 2) o->tag = item.play.from; // between two friends it is clear anyway
         o->onPlaced = [this] { coverGifs(); };
         o->onLoaded = [this, id] {
             client.ready(id);
@@ -1581,17 +1705,18 @@ private:
     }
 
     void remember(const Item &item) {
-        if (item.card.url.isEmpty()) return; // a friend's file: nothing to play again later
-        played.removeIf([&](const Card &c) { return c.url == item.card.url; });
-        played.prepend(item.card);
-        if (played.size() > Library::MaxRecent) played.removeLast();
+        if (!item.card.url.isEmpty()) { // a friend's file cannot be played again later
+            played.removeIf([&](const Card &c) { return c.url == item.card.url; });
+            played.prepend(item.card);
+            if (played.size() > Library::MaxRecent) played.removeLast();
+        }
         if (item.play.mine) {
             library.markPlayed(item.card);
             saveLibrary();
         }
         const bool sound = item.card.kind == "sound";
         if (!item.play.mine)
-            say(T("Прислали: ", "Received: ", "Надіслали: ") + item.card.title + (sound ? QString() : T(". Можно двигать мышью по экрану", ". You can drag it around the screen", ". Можна рухати мишею по екрану")));
+            say((item.play.from.isEmpty() ? T("Прислали", "Received", "Надіслали") : item.play.from) + ": " + item.card.title + (sound ? QString() : T(". Можно двигать мышью по экрану", ". You can drag it around the screen", ". Можна рухати мишею по екрану")));
         else if (people < 2)
             say(T("В канале только ты, никто этого не увидит", "Only you are in the channel, nobody will see it", "У каналі лише ти, ніхто цього не побачить"));
         else
@@ -1603,10 +1728,77 @@ private:
         QPointer<Overlay> o = items[id].overlay;
         const qint64 at = items[id].at;
         QTimer::singleShot(int(std::max<qint64>(0, at - client.now())), Qt::PreciseTimer, this, [=, this] {
-            if (!o) return;
+            if (!o || !items.contains(id)) return; // taken away meanwhile
             o->begin(client.now() - at);
+            catchUp(id);
             if (id == seriesNext) seriesStarted(id);
         });
+    }
+
+    // Goes to the moment the sender chose; also when that was before it started here.
+    void catchUp(int id) {
+        const Item &i = items[id];
+        if (i.moment.when >= 0 && i.overlay) i.overlay->seek(i.moment.paused, i.moment.ms + (i.moment.paused ? 0 : client.now() - i.moment.when));
+    }
+
+    // ---- pause and seek of what I have sent ----
+
+    QWidget *buildPlayer() {
+        player = new QWidget;
+        auto *row = new QHBoxLayout(player);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(10);
+        pauseButton = tool({});
+        pauseButton->setToolTip(T("Пауза у всех", "Pause for everyone", "Пауза в усіх"));
+        pauseButton->setAccessibleName(pauseButton->toolTip());
+        seekBar = new QSlider(Qt::Horizontal);
+        seekBar->setAccessibleName(T("Перемотка у всех", "Seek for everyone", "Перемотування в усіх"));
+        seekBar->setToolTip(seekBar->accessibleName());
+        seekBar->setSingleStep(5000);
+        seekTime = new QLabel;
+        row->addWidget(pauseButton);
+        row->addWidget(seekBar, 1);
+        row->addWidget(seekTime);
+        connect(pauseButton, &QPushButton::clicked, this, [this] {
+            if (auto *o = playing()) seekMine(!o->paused(), o->position());
+        });
+        connect(seekBar, &QSlider::sliderReleased, this, [this] { seekTo(seekBar->value()); });
+        connect(seekBar, &QSlider::valueChanged, this, [this](int ms) {
+            if (!seekBar->isSliderDown()) seekTo(ms); // keys, the wheel, a click beside the handle
+        });
+        player->hide();
+        return player;
+    }
+    // The newest video or sound of mine that can be paused.
+    Overlay *playing(int *which = nullptr) const {
+        int last = 0;
+        for (auto it = items.cbegin(); it != items.cend(); ++it)
+            if (it->play.mine && it->overlay && it->overlay->seekable()) last = std::max(last, it.key());
+        if (which) *which = last;
+        return last ? items[last].overlay.data() : nullptr;
+    }
+    void seekTo(int ms) { if (auto *o = playing()) seekMine(o->paused(), ms); }
+    void seekMine(bool paused, qint64 ms) {
+        int id = 0;
+        auto *o = playing(&id);
+        o->seek(paused, ms);
+        client.seek(id, paused, ms);
+        showPlayer();
+    }
+    void showPlayer() {
+        const auto *o = playing();
+        player->setVisible(o);
+        if (!o) return;
+        const auto clock = [](qint64 ms) { return QString("%1:%2").arg(ms / 60000).arg(ms / 1000 % 60, 2, 10, QChar('0')); };
+        const Theme t = theme(themeName());
+        pauseButton->setIcon(drawIcon(o->paused() ? "play" : "pause", t.text, 18));
+        if (!seekBar->isSliderDown()) {
+            const QSignalBlocker quiet(seekBar);
+            seekBar->setRange(0, int(o->duration()));
+            seekBar->setPageStep(int(o->duration() / 10));
+            seekBar->setValue(int(o->position()));
+        }
+        seekTime->setText(clock(seekBar->value()) + " / " + clock(o->duration()));
     }
 
     float gain(const Item &i) const {
@@ -1793,7 +1985,7 @@ private:
     QPointer<QNetworkReply> previewLoad;
     std::unique_ptr<QMovie> movie;
     QPoint pressedAt;
-    QTimer typing, hovering, moveTimer, seriesTimer;
+    QTimer typing, hovering, moveTimer, seriesTimer, playerTimer;
     QHash<int, QPointF> unsent;
     QList<Card> series;
     int seriesAt = -1, seriesNow = 0, seriesNext = 0; // the card to send next, -1: not playing; ids of what is shown and of what is on its way
@@ -1801,7 +1993,7 @@ private:
     QElapsedTimer sinceSent;
     int people = 0, searchId = 0, foundAt = Tenor, target = 0; // target: Person::id, 0 is everyone
     QString targetName;
-    QPushButton *more, *shareButton, *updateButton, *seriesButton, *seriesClear;
+    QPushButton *more, *shareButton, *updateButton, *seriesButton, *seriesClear, *pauseButton;
     int watched = 0, watchers = 0; // whose screen I see; how many see mine
     ScreenSource source;
     bool filling = false;
@@ -1813,13 +2005,13 @@ private:
     QPushButton *channelButton, *fileButton, *copyButton, *randomSpot;
     ScreenPicker *screenPicker;
     CardPainter *cardPainter;
-    QWidget *ideas, *outside, *inside;
+    QWidget *ideas, *outside, *inside, *player;
     QFrame *composer;
-    QButtonGroup *kinds, *sizes;
-    QCheckBox *stickers, *hostBox, *showOthers, *hearOthers, *shareBox;
-    QComboBox *themeBox, *languageBox, *friendBox, *effectBox;
+    QButtonGroup *kinds, *wanted, *sizes;
+    QCheckBox *hostBox, *showOthers, *hearOthers, *shareBox;
+    QComboBox *themeBox, *languageBox, *friendBox, *effectBox, *randomFrom;
     QListWidget *list = nullptr;
-    QLabel *heading, *empty, *status, *volumeIcon, *dropHint, *peopleTitle, *friendHint;
-    QSlider *volume;
+    QLabel *heading, *empty, *status, *volumeIcon, *dropHint, *peopleTitle, *friendHint, *seekTime;
+    QSlider *volume, *seekBar;
     QSystemTrayIcon *tray = nullptr;
 };

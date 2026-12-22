@@ -2,6 +2,7 @@
 // first argument it also saves a picture of every page there. Uses its own settings and library.
 #include "../window.h"
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <cstdio>
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -198,6 +199,7 @@ struct UiTest {
         const QByteArray dot = again.readAll();
         pal.sendFile(dot, "Друга", {});
         CHECK(until([&] { return w.items.contains(palId) && w.items[palId].overlay && w.items[palId].overlay->isVisible(); }));
+        CHECK(w.items[palId].overlay->tag == "Лена 2" && w.status->text().contains("Лена 2: Друга")); // three people: it says whose it is
         w.activateWindow();
         CHECK(until([&] { return w.grip.isVisible(); }));
         const auto touch = [&](QEvent::Type type, QPointF at, Qt::MouseButton button = Qt::LeftButton) {
@@ -224,6 +226,44 @@ struct UiTest {
         CHECK(w.items.contains(palId) && !w.grip.dragging());
         pal.stop(palId);
         CHECK(until([&] { return w.items.size() == 1 && !w.grip.isVisible(); }) && palStopped == 0);
+
+        // A sound (a video is the same) is paused and moved by the one who sent it, for everyone.
+        QByteArray wav("RIFF____WAVEfmt \x10\0\0\0\1\0\1\0\x40\x1f\0\0\x80\x3e\0\0\2\0\x10\0data____", 44);
+        const quint32 length = 8000 * 2 * 20; // 20 s of silence
+        qToLittleEndian(length + 36, wav.data() + 4);
+        qToLittleEndian(length, wav.data() + 40);
+        wav += QByteArray(length, '\0');
+        CHECK(!w.player->isVisible());
+        until([] { return false; }, 1200);
+        pal.sendFile(wav, "Звук друга", {});
+        CHECK(until([&] { return w.items.contains(palId) && w.items[palId].overlay && w.items[palId].overlay->seekable(); }));
+        Overlay *sound = w.items[palId].overlay;
+        CHECK(sound->duration() == 20000 && !sound->paused());
+        pal.seek(palId, true, 7000);
+        CHECK(until([&] { return sound->paused() && qAbs(sound->position() - 7000) < 300; }));
+        until([] { return false; }, 400);
+        CHECK(!w.player->isVisible() && qAbs(sound->position() - 7000) < 300); // it stands still; only its sender has the buttons
+        pal.seek(palId, false, 12000);
+        CHECK(until([&] { return !sound->paused() && sound->position() > 12000; }));
+        pal.stop(palId);
+        CHECK(until([&] { return !w.items.contains(palId); }));
+        const QString mySound = tmp.filePath("my.wav");
+        QFile keep(mySound);
+        CHECK(keep.open(QIODevice::WriteOnly) && keep.write(wav) == wav.size());
+        keep.close();
+        bool palHeld = false;
+        qint64 palAt = -1;
+        pal.onSeek = [&](int, bool p, qint64 ms) { palHeld = p; palAt = ms; };
+        w.sendFile(mySound, "Мой звук");
+        CHECK(until([&] { return w.player->isVisible(); }));
+        w.pauseButton->click();
+        CHECK(until([&] { return palHeld && palAt >= 0; }) && w.playing()->paused());
+        w.seekBar->setValue(15000);
+        CHECK(until([&] { return palHeld && palAt == 15000 && w.seekTime->text() == "0:15 / 0:20"; }));
+        shot("player");
+        w.pauseButton->click();
+        CHECK(until([&] { return !palHeld && palAt >= 14900; }));
+        CHECK(until([&] { return !w.playing() && !w.player->isVisible(); }, 9000)); // plays to its end
 
         // The friend's screen in the little one, and mine in theirs.
         w.friendBox->setCurrentIndex(1);
@@ -315,6 +355,28 @@ struct UiTest {
         third.close();
         CHECK(until([&] { return w.people == 1; }));
 
+        // The commands behind the new keys.
+        until([] { return false; }, 1200);
+        w.playAgain();
+        CHECK(until([&] { return w.items.size() == 1; }));
+        const QString lastUrl = w.library.view("recent").first().url;
+        w.removeLast();
+        CHECK(w.items.isEmpty());
+        w.removeLast(); // nothing left: nothing happens
+        w.playRandom("нет такой");
+        CHECK(w.items.isEmpty() && w.status->text().contains("нет такой"));
+        w.change(fileCard(blue), [](Card &k) { k.folder = "Мемы"; });
+        until([] { return false; }, 1200);
+        w.playRandom("Мемы"); // two cards there, never the one that was last
+        CHECK(until([&] { return w.items.size() == 1 && w.library.view("recent").first().url != lastUrl; }));
+        w.clearScreen();
+        CHECK(MainWindow::command({"--random", "a'b \"c\""}, false).endsWith(R"( '--random' 'a'\''b "c"')"));
+        CHECK(MainWindow::command({"--random", "a \"c\""}, true).endsWith(R"( "--random" "a \"c\""; })"));
+        w.settings.setValue("keys/again", "F7");
+        w.change(card, [](Card &k) { k.hotkey = "F7"; });
+        w.freeKeys("F7"); // one key does one thing
+        CHECK(!w.settings.contains("keys/again") && w.library.find(card.url)->hotkey.isEmpty());
+
         // Every effect draws something, and the mouse finds the GIF that flies around.
         for (int e = 1; e < Effect::Count; ++e) {
             Look l;
@@ -367,7 +429,12 @@ struct UiTest {
         const auto site = MainWindow::parseGiphySite(R"(<script>self.__next_f.push([1,"5:{\"initialGifs\":[{\"title\":\"A ] \\\"cat\\\"\",\"tags\":[\"x\"],\"images\":{\"original\":{\"url\":\"https://media.giphy.com/o.gif\"},\"downsized\":{\"url\":\"https://media.giphy.com/d.gif\"},\"fixed_width_still\":{\"url\":\"https://media.giphy.com/s.gif\"}}}],\"more\":[1]}\n"])</script>)");
         CHECK(site.size() == 1 && site[0].title == "A ] \"cat\"" && site[0].url.endsWith("d.gif") && site[0].thumb.endsWith("s.gif"));
         CHECK(MainWindow::parseGiphySite("").isEmpty() && MainWindow::parseGiphySite("{\\\"initialGifs\\\":[{").isEmpty());
-        CHECK(MainWindow::giphySite("Funny cat!", true) == QUrl("https://giphy.com/search/funny-cat-stickers") && MainWindow::giphySite("!!!", false).isEmpty());
+        CHECK(MainWindow::giphySite("Funny cat!", "stickers") == QUrl("https://giphy.com/search/funny-cat-stickers") && MainWindow::giphySite("!!!", "gifs").isEmpty());
+        const auto clips = MainWindow::parseGiphy(R"({"data":[{"title":"Clip","images":{"original":{"url":"https://media.giphy.com/o.gif"}},"video":{"assets":{"source":{"url":"https://media.giphy.com/v/source.mp4"},"4k":{"url":"https://media.giphy.com/v/giphy4k.mp4"},"480p":{"url":"https://media.giphy.com/media/v/giphy480p.mp4?cc=en"}}}}]})");
+        CHECK(clips.size() == 1 && clips[0].kind == "video" && clips[0].url.contains("480p") && MainWindow::previewUrl(clips[0].url) == QUrl("https://media.giphy.com/media/v/200w.gif"));
+        const auto sounds = MainWindow::parseSounds(R"h(<button onclick="play('/media/sounds/vine-boom.mp3', 'loader-1', 'x')"></button><a href="/en/instant/x/" class="instant-link link-secondary">VINE &amp; BOOM</a><button onclick="play('//evil.com/a.mp3')">)h");
+        CHECK(sounds.size() == 1 && sounds[0].url == "https://www.myinstants.com/media/sounds/vine-boom.mp3" && sounds[0].title == "VINE & BOOM" && sounds[0].kind == "sound");
+        CHECK(MainWindow::soundSearch("a&b").toString(QUrl::FullyEncoded).endsWith("?name=a%26b"));
         w.found.clear();
         w.open("search");
         ++w.searchId; // no network in this test: drop the answer
@@ -398,17 +465,36 @@ struct UiTest {
             w.playRow(w.list->item(0));
             CHECK(until([&] { return w.items.size() == 1 && w.items.begin()->overlay && w.items.begin()->at >= 0; }, 20000));
             w.clearScreen();
-            w.stickers->setChecked(true);
+            w.wanted->button(MainWindow::Stickers)->click();
             CHECK(until([&] { return !w.found.isEmpty() && w.found[0].url.contains("AAAAi"); }, 15000));
             until([] { return false; }, 1200);
             for (const char *words : {"", "кот", "funny cat"}) { // what happens when Tenor does not answer
                 w.found.clear();
-                w.ask(words, MainWindow::GiphySite, ++w.searchId);
+                w.ask(words, {MainWindow::GiphySite}, ++w.searchId);
                 CHECK(until([&] { return w.found.size() > 8 && w.found[0].url.contains("giphy.com"); }, 15000));
                 CHECK(w.heading->text().contains("GIPHY"));
             }
             until([] { return false; }, 1500);
             shot("giphy");
+            for (int thing : {MainWindow::Clips, MainWindow::Sounds}) {
+                w.input->clear();
+                w.wanted->button(thing)->click();
+                CHECK(until([&] { return w.found.size() > 8 && w.found[0].kind == (thing == MainWindow::Clips ? "video" : "sound"); }, 15000)); // popular
+                for (const char *words : {"кот", "cat"}) {
+                    w.found.clear();
+                    w.input->setText(words);
+                    w.submit(false);
+                    CHECK(until([&] { return w.found.size() > 8; }, 15000));
+                }
+                until([] { return false; }, 1200);
+                shot(thing == MainWindow::Clips ? "clips" : "sounds");
+                w.playRow(w.list->item(0));
+                CHECK(until([&] { return w.playing(); }, 20000));
+                std::printf("%s plays, %lld ms\n", qPrintable(w.found[0].kind), (long long)w.playing()->duration());
+                w.clearScreen();
+            }
+            w.wanted->button(MainWindow::Gifs)->setChecked(true);
+            until([] { return false; }, 1200);
             std::printf("live search OK\n");
         }
 

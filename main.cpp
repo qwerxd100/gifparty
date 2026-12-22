@@ -31,7 +31,10 @@ int main(int argc, char **argv) {
     const QCommandLineOption playOpt("play", "Play this link in the current channel.", "link");
     const QCommandLineOption clearOpt("clear", "Remove everything from the screen.");
     const QCommandLineOption updateOpt("update", "Install the newest version if there is one.");
-    cli.addOptions({playOpt, clearOpt, updateOpt});
+    const QCommandLineOption againOpt("again", "Send again what you sent last.");
+    const QCommandLineOption lastOpt("remove-last", "Take the newest of yours off your friends' screens.");
+    const QCommandLineOption randomOpt("random", "Send a random card from this folder; \"\" is Favourites.", "folder");
+    cli.addOptions({playOpt, clearOpt, updateOpt, againOpt, lastOpt, randomOpt});
     cli.process(app);
 
     // One window per user profile; a second start hands its request over and exits.
@@ -40,13 +43,14 @@ int main(int argc, char **argv) {
     QLocalSocket running;
     running.connectToServer(name);
     if (running.waitForConnected(300)) {
-        running.write(pack({{"play", cli.value(playOpt)}, {"clear", cli.isSet(clearOpt)}, {"update", cli.isSet(updateOpt)}}).toUtf8() + '\n');
+        running.write(pack({{"play", cli.value(playOpt)}, {"clear", cli.isSet(clearOpt)}, {"update", cli.isSet(updateOpt)},
+                            {"again", cli.isSet(againOpt)}, {"last", cli.isSet(lastOpt)}, {"random", cli.isSet(randomOpt)}, {"folder", cli.value(randomOpt)}}).toUtf8() + '\n');
         running.waitForBytesWritten(1000);
         running.disconnectFromServer();
         if (running.state() != QLocalSocket::UnconnectedState) running.waitForDisconnected(1000);
         return 0;
     }
-    if (cli.isSet(clearOpt)) return 0; // nothing is running, nothing to clear
+    if (cli.isSet(clearOpt) || cli.isSet(lastOpt)) return 0; // nothing is running, nothing to clear
 
     MainWindow w;
     QLocalServer second;
@@ -64,6 +68,9 @@ int main(int argc, char **argv) {
                     w.updater.installNow = true;
                     w.updater.check(true);
                 }
+                else if (m["again"].toBool()) w.playAgain();
+                else if (m["last"].toBool()) w.removeLast();
+                else if (m["random"].toBool()) w.playRandom(m["folder"].toString());
                 else if (const QString url = m["play"].toString(); !url.isEmpty()) w.playUrl(url);
                 else w.bringUp();
             };
@@ -72,6 +79,8 @@ int main(int argc, char **argv) {
         }
     });
     if (cli.isSet(playOpt)) w.playUrl(cli.value(playOpt));
+    if (cli.isSet(againOpt)) w.playAgain();
+    if (cli.isSet(randomOpt)) w.playRandom(cli.value(randomOpt));
     w.show();
     w.updater.installNow = cli.isSet(updateOpt);
     w.updater.start();

@@ -93,6 +93,8 @@ inline QPixmap drawIcon(const QString &name, const QString &color, int size, boo
         {"here", "<circle cx='12' cy='12' r='2'/><path d='M7.8 16.2a6 6 0 010-8.4M16.2 7.8a6 6 0 010 8.4M5 19A10 10 0 015 5M19 5a10 10 0 010 14'/>"},
         {"search", "<circle cx='11' cy='11' r='7'/><path d='M16 16l5 5'/>"},
         {"random", "<path d='M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3'/>"},
+        {"pause", "<path d='M8 5v14M16 5v14'/>"},
+        {"play", "<path d='M7 5l12 7-12 7z'/>"},
         {"plus", "<path d='M12 5v14M5 12h14'/>"},
         {"file", "<path d='M12 16V4M7 9l5-5 5 5M4 16v4h16v-4'/>"},
         {"settings", "<path d='M4 7h9M17 7h3M4 17h3M11 17h9'/><circle cx='15' cy='7' r='2'/><circle cx='9' cy='17' r='2'/>"},

@@ -126,6 +126,18 @@ int main(int argc, char **argv) {
     CHECK(id && effect == Effect::Shake);
     b.move(id, {0.1, 0.1});
     b.stop(id);
+    bool held = false;
+    qint64 moment = -1;
+    int seeks = 0;
+    a.onSeek = [&](int, bool, qint64) { ++seeks; };
+    b.onSeek = [&](int i, bool p, qint64 ms) { if (i == id) { ++seeks; held = p; moment = ms; } };
+    b.seek(id, true, 5); // not b's
+    a.seek(id, true, 1234);
+    spin(100);
+    CHECK(seeks == 1 && held && moment == 1234);
+    a.seek(id, false, -7);
+    spin(100);
+    CHECK(seeks == 2 && !held && moment == 0);
     a.move(id, {0.25, 7});
     spin(200);
     CHECK(moved == 1 && movedA == 0 && stopped == 0 && at == QPointF(0.25, 1));
@@ -159,7 +171,10 @@ int main(int argc, char **argv) {
     int gotB = 0, got3 = 0, gotA = 0;
     a.onPrepare = [&](const Play &p) { ++gotA; a.ready(p.id); };
     b.onPrepare = [&](const Play &p) { ++gotB; b.ready(p.id); };
-    c3.onPrepare = [&](const Play &p) { ++got3; c3.ready(p.id); };
+    QString from;
+    c3.onPrepare = [&](const Play &p) { ++got3; from = p.from; c3.ready(p.id); };
+    a.me.name = " Аня\n";
+    a.introduce();
     c3.me = {0, "  Third\n" + QString(100, 'x'), {1920, 1080}};
     c3.open(url, "room");
     spin(1000);
@@ -168,7 +183,7 @@ int main(int argc, char **argv) {
     one.to = a.others[1].id;
     a.play(QUrl("https://example.com/one.gif"), "one", one);
     spin(1200);
-    CHECK(gotA == 1 && gotB == 0 && got3 == 1);
+    CHECK(gotA == 1 && gotB == 0 && got3 == 1 && from == "Аня");
     one.to = 99999; // already gone: nobody else gets it
     a.play(QUrl("https://example.com/two.gif"), "two", one);
     spin(300);

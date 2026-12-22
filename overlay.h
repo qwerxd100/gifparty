@@ -98,6 +98,7 @@ class Overlay : public QWidget {
 
 public:
     std::function<void(const QImage &)> onPreview; // first picture, for the library card
+    QString tag; // the sender's name, written on it
     std::function<void()> onPlaced; // it appeared or moved
     std::function<void()> onLoaded; // called once, when begin() can start without delay
 
@@ -176,6 +177,16 @@ public:
         }
     }
     bool endless() const { return movie || looped; } // does not end by itself
+    // A video or a sound that has a length: can be paused and moved to another moment.
+    bool seekable() const { return player && begun && !looped && player->duration() > 0; }
+    bool paused() const { return player && player->playbackState() == QMediaPlayer::PausedState; }
+    qint64 position() const { return player ? player->position() : 0; }
+    qint64 duration() const { return player ? player->duration() : 0; }
+    void seek(bool pause, qint64 ms) {
+        if (!seekable()) return;
+        player->setPosition(std::clamp<qint64>(ms, 0, player->duration()));
+        pause ? player->pause() : player->play();
+    }
     void setVolume(float v) { if (audio) audio->setVolume(v); }
     void finish() { hide(); deleteLater(); }
 
@@ -186,6 +197,19 @@ protected:
         const QRectF still(QPointF(margin), at.size());
         Effect::draw(p, pose, still.center());
         p.drawImage(still, frame);
+        if (tag.isEmpty()) return;
+        p.setRenderHint(QPainter::Antialiasing);
+        QFont font = p.font();
+        font.setPixelSize(15);
+        font.setBold(true);
+        p.setFont(font);
+        const QString text = p.fontMetrics().elidedText(tag, Qt::ElideRight, int(still.width()) - 32);
+        const QRectF plate(still.left() + 8, still.bottom() - 34, p.fontMetrics().horizontalAdvance(text) + 16, 26);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 170));
+        p.drawRoundedRect(plate, 13, 13);
+        p.setPen(Qt::white);
+        p.drawText(plate, Qt::AlignCenter, text);
     }
 
 private:

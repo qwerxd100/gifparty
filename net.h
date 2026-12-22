@@ -42,6 +42,7 @@ struct Play {
     bool mine;
     Look look;
     QByteArray bytes;       // a sent file
+    QString from{};         // the sender's name, may be empty
 };
 
 constexpr int MaxFileBytes = 10 * 1024 * 1024; // as much as a free Discord upload
@@ -159,6 +160,10 @@ private:
             QJsonObject out{{"t", t}, {"id", m["id"].toInt()}};
             if (t == "move") for (const char *k : {"x", "y"}) out[k] = std::clamp(m[k].toDouble(), 0.0, 1.0);
             for (auto *peer : members(p.channel)) if (peer != s) peer->sendTextMessage(pack(out));
+        } else if (t == "seek" && p.own.contains(m["id"].toInt())) {
+            if (tooMany(p)) return;
+            const QJsonObject out{{"t", t}, {"id", m["id"].toInt()}, {"paused", m["paused"].toBool()}, {"pos", std::max<qint64>(0, m["pos"].toInteger())}};
+            for (auto *peer : members(p.channel)) if (peer != s) peer->sendTextMessage(pack(out));
         } else if (t == "play" && urlAllowed(QUrl(m["url"].toString()))) {
             launch(s, m, {});
         }
@@ -179,6 +184,7 @@ private:
         QJsonObject out{{"t", "prepare"}, {"id", id}, {"name", m["name"].toString().left(100)},
                         {"sound", m["sound"].toBool()}, {"size", std::clamp(m["size"].toInt(1), 0, 2)}, {"effect", std::clamp(m["effect"].toInt(), 0, Effect::Count - 1)},
                         {"x", place(m["x"])}, {"y", place(m["y"])}};
+        out["from"] = p.name;
         if (file.isEmpty()) out["url"] = m["url"];
         auto to = members(p.channel);
         if (const int only = m["to"].toInt()) // the sender takes part too: it learns when the GIF starts
@@ -272,6 +278,7 @@ public:
     std::function<void(const Play &)> onPrepare;
     std::function<void(int id, qint64 at)> onStart; // at: moment on now()'s clock
     std::function<void(int id, QPointF pos)> onMove; // the sender drags it
+    std::function<void(int id, bool paused, qint64 ms)> onSeek; // the sender pauses it, goes on or jumps to this moment
     std::function<void(int id)> onStop;              // the sender took it away
     std::function<void(int people)> onPeers;        // 0: disconnected
     std::function<void(int people)> onWatched;      // how many look at my screen
@@ -356,6 +363,7 @@ public:
     void ready(int id, bool ok = true) { send({{"t", "ready"}, {"id", id}, {"ok", ok}}); }
     // Only for what this client has sent: the server ignores the rest.
     void move(int id, QPointF pos) { send({{"t", "move"}, {"id", id}, {"x", pos.x()}, {"y", pos.y()}}); }
+    void seek(int id, bool paused, qint64 ms) { send({{"t", "seek"}, {"id", id}, {"paused", paused}, {"pos", ms}}); }
     void stop(int id) { send({{"t", "stop"}, {"id", id}}); }
     qint64 now() const { return clock.elapsed(); }
     QString error() const { return ws.errorString(); }
@@ -387,7 +395,8 @@ private:
         } else if (t == "prepare") {
             const auto unit = [&](const char *k) { return std::clamp(m[k].toDouble(), 0.0, 1.0); };
             if (onPrepare) onPrepare({m["id"].toInt(), QUrl(m["url"].toString()), m["name"].toString().left(100), m["mine"].toBool(),
-                                      {m["sound"].toBool(), std::clamp(m["size"].toInt(1), 0, 2), {unit("x"), unit("y")}, 0, std::clamp(m["effect"].toInt(), 0, Effect::Count - 1)}, file});
+                                      {m["sound"].toBool(), std::clamp(m["size"].toInt(1), 0, 2), {unit("x"), unit("y")}, 0, std::clamp(m["effect"].toInt(), 0, Effect::Count - 1)}, file,
+                                      m["from"].toString().simplified().left(24)});
         } else if (t == "watched") {
             if (onWatched) onWatched(m["n"].toInt());
         } else if (t == "screen") {
@@ -396,6 +405,8 @@ private:
             if (onStart) onStart(m["id"].toInt(), m["at"].toInteger() - offset());
         } else if (t == "move") {
             if (onMove) onMove(m["id"].toInt(), {std::clamp(m["x"].toDouble(), 0.0, 1.0), std::clamp(m["y"].toDouble(), 0.0, 1.0)});
+        } else if (t == "seek") {
+            if (onSeek) onSeek(m["id"].toInt(), m["paused"].toBool(), std::max<qint64>(0, m["pos"].toInteger()));
         } else if (t == "stop") {
             if (onStop) onStop(m["id"].toInt());
         }

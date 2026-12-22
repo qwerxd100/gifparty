@@ -46,7 +46,6 @@ inline void showOnTop(QWidget *win, QScreen *scr, const QRect &at) {
 class Grip : public QWidget {
 public:
     std::function<void(int id, QPoint corner)> onDrag;
-    std::function<void(int id)> onRemove;
 
     Grip() : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus) {
         setAttribute(Qt::WA_TranslucentBackground);
@@ -72,7 +71,6 @@ protected:
         for (auto it = gifs.crbegin(); it != gifs.crend(); ++it) {
             if (!it->second.contains(e->pos())) continue;
             const int id = it->first;
-            if (e->button() == Qt::RightButton && !held) return onRemove(id);
             if (e->button() != Qt::LeftButton) return;
             held = id;
             from = e->pos() - it->second.topLeft();

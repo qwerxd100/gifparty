@@ -19,6 +19,7 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName("gifparty");
     QGuiApplication::setDesktopFileName("gifparty");
     QApplication app(argc, argv);
+    app.setApplicationVersion(GIFPARTY_VERSION);
     app.setStyle("Fusion"); // the style sheet looks the same everywhere
     app.setQuitOnLastWindowClosed(false);
 
@@ -26,9 +27,11 @@ int main(int argc, char **argv) {
 
     QCommandLineParser cli;
     cli.addHelpOption();
+    cli.addVersionOption();
     const QCommandLineOption playOpt("play", "Play this link in the current channel.", "link");
     const QCommandLineOption clearOpt("clear", "Remove everything from the screen.");
-    cli.addOptions({playOpt, clearOpt});
+    const QCommandLineOption updateOpt("update", "Install the newest version if there is one.");
+    cli.addOptions({playOpt, clearOpt, updateOpt});
     cli.process(app);
 
     // One window per user profile; a second start hands its request over and exits.
@@ -37,7 +40,7 @@ int main(int argc, char **argv) {
     QLocalSocket running;
     running.connectToServer(name);
     if (running.waitForConnected(300)) {
-        running.write(pack({{"play", cli.value(playOpt)}, {"clear", cli.isSet(clearOpt)}}).toUtf8() + '\n');
+        running.write(pack({{"play", cli.value(playOpt)}, {"clear", cli.isSet(clearOpt)}, {"update", cli.isSet(updateOpt)}}).toUtf8() + '\n');
         running.waitForBytesWritten(1000);
         running.disconnectFromServer();
         if (running.state() != QLocalSocket::UnconnectedState) running.waitForDisconnected(1000);
@@ -57,6 +60,10 @@ int main(int argc, char **argv) {
                 if (!s->canReadLine()) return;
                 const auto m = unpack(QString::fromUtf8(s->readLine()));
                 if (m["clear"].toBool()) w.clearScreen();
+                else if (m["update"].toBool()) {
+                    w.updater.installNow = true;
+                    w.updater.check(true);
+                }
                 else if (const QString url = m["play"].toString(); !url.isEmpty()) w.playUrl(url);
                 else w.bringUp();
             };
@@ -66,5 +73,7 @@ int main(int argc, char **argv) {
     });
     if (cli.isSet(playOpt)) w.playUrl(cli.value(playOpt));
     w.show();
+    w.updater.installNow = cli.isSet(updateOpt);
+    w.updater.start();
     return app.exec();
 }

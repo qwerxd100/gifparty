@@ -219,8 +219,51 @@ struct UiTest {
         CHECK(palSees.isNull()); // stays between me and my screen
         pal.move(palId, {0, 1});
         CHECK(until([&] { return theirs->where().topLeft() == QPoint(0, scr.height() - theirs->height()); }));
-        touch(QEvent::MouseButtonPress, theirs->where().center(), Qt::RightButton);
+        touch(QEvent::MouseButtonPress, theirs->where().center(), Qt::RightButton); // does not take it away
+        until([] { return false; }, 200);
+        CHECK(w.items.contains(palId) && !w.grip.dragging());
+        pal.stop(palId);
         CHECK(until([&] { return w.items.size() == 1 && !w.grip.isVisible(); }) && palStopped == 0);
+
+        // The friend's screen in the little one, and mine in theirs.
+        w.friendBox->setCurrentIndex(1);
+        CHECK(w.friendHint->isVisible() && w.screenPicker->picture.isNull());
+        int palWatched = 0, palPictures = 0;
+        QImage palPicture;
+        pal.onWatched = [&](int n) { palWatched = n; };
+        pal.onScreen = [&](int, const QByteArray &d) { palPicture = ScreenSource::read(d); ++palPictures; };
+        pal.me.share = true;
+        pal.introduce();
+        CHECK(until([&] { return palWatched == 1; }) && !w.friendHint->isVisible());
+        QImage view(480, 480, QImage::Format_RGB32);
+        view.fill(QColor(20, 90, 160));
+        QByteArray jpeg;
+        QBuffer out(&jpeg);
+        out.open(QIODevice::WriteOnly);
+        CHECK(view.save(&out, "JPG"));
+        pal.sendScreen(jpeg);
+        CHECK(until([&] { return w.screenPicker->picture.size() == view.size(); }));
+        shot("screen");
+        w.hide(); // nobody looks at a hidden window
+        CHECK(until([&] { return palWatched == 0; }) && w.screenPicker->picture.isNull());
+        w.show();
+        CHECK(until([&] { return palWatched == 1; }));
+        CHECK(ScreenSource::read("not a picture").isNull());
+
+        CHECK(!w.client.me.share && !w.shareBox->isChecked()); // never on by itself
+        pal.watch(pal.others[0].id);
+        until([] { return false; }, 700);
+        CHECK(palPictures == 0);
+        w.shareBox->setChecked(true);
+        CHECK(until([&] { return w.watchers == 1 && palPictures >= 2; }) && w.shareButton->isVisible() && w.shareButton->text().contains("1"));
+        CHECK(!palPicture.isNull() && std::max(palPicture.width(), palPicture.height()) == ScreenSource::Side);
+        std::printf("my screen arrives as %dx%d\n", palPicture.width(), palPicture.height());
+        if (!shots.isEmpty()) palPicture.save(shots + "/shared.png");
+        w.shareBox->setChecked(false);
+        until([] { return false; }, 300);
+        palPictures = 0;
+        until([] { return false; }, 1200);
+        CHECK(palPictures == 0 && w.watchers == 0 && !w.shareButton->isVisible() && !w.settings.contains("share"));
 
         pal.close(); // the chosen one leaves: the choice goes back to everyone, and the window says so
         CHECK(until([&] { return w.people == 2; }) && w.look(false).to == 0);

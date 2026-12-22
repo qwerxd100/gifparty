@@ -14,6 +14,7 @@
 class ScreenPicker : public QWidget {
 public:
     QSizeF shape{16, 9};
+    QImage picture; // what is on the friend's screen now, if shared
     std::function<void(QPointF)> onPick; // 0…1 of the free room, as in Look::pos
 
     ScreenPicker() {
@@ -24,6 +25,7 @@ public:
         setToolTip(T("Перетащи туда, где у друзей появится GIF", "Drag to where the GIF appears on your friends’ screens", "Перетягни туди, де в друзів з’явиться GIF"));
     }
     void showScreen(QSize newScreen) {
+        if (newScreen.isEmpty() || QSizeF(newScreen) != shape) picture = {};
         shape = newScreen.isEmpty() ? QSizeF(16, 9) : QSizeF(newScreen);
         update();
     }
@@ -47,6 +49,15 @@ protected:
         p.setPen(QPen(QColor(hasFocus() ? t.accent : t.line), 2));
         p.setBrush(QColor(t.bg));
         p.drawRoundedRect(s.adjusted(-3, -3, 3, 3), 8, 8);
+        if (!picture.isNull()) {
+            QPainterPath glass;
+            glass.addRoundedRect(s, 5, 5);
+            p.save();
+            p.setClipPath(glass);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.drawImage(s, picture);
+            p.restore();
+        }
         if (random) {
             QColor ghost(t.accent);
             ghost.setAlpha(190);

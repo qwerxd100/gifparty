@@ -4,6 +4,8 @@
 #include "library.h"
 #include "net.h"
 #include "overlay.h"
+#include "screen.h"
+#include "update.h"
 #include "theme.h"
 #include "widgets.h"
 #include <QApplication>
@@ -71,11 +73,17 @@ public:
             if (items.contains(id) && items[id].overlay) moveGif(id, items[id].overlay->posFor(corner));
             if (!grip.dragging()) coverGifs();
         };
-        grip.onRemove = [this](int id) { removeGif(id); };
         moveTimer.setSingleShot(true);
         moveTimer.setInterval(33);
         connect(&moveTimer, &QTimer::timeout, this, [this] { sendMoves(); });
         connect(&hovering, &QTimer::timeout, this, [this] { startPreview(); });
+        updater.onChange = [this] { showUpdate(); };
+        updater.onSay = [this](const QString &text) { say(text); };
+        source.onPicture = [this](const QByteArray &jpeg) { client.sendScreen(jpeg); };
+        source.onRefused = [this] {
+            shareScreen(false);
+            say(T("Система не дала показать экран", "The system did not allow showing the screen", "Система не дозволила показати екран"));
+        };
         buildUi();
         connectClient();
         registerHotkeys();
@@ -92,7 +100,7 @@ public:
     ~MainWindow() {
         settings.setValue("geometry", saveGeometry());
         stopPreview();
-        client.onPeers = nullptr;
+        client.onPeers = client.onWatched = nullptr;
         clearScreen();
     }
 
@@ -114,6 +122,7 @@ public:
         fetcher.abortAll();
         coverGifs();
     }
+    Updater updater; // started by main()
     void bringUp() {
         showNormal();
         raise();
@@ -124,6 +133,15 @@ protected:
     void changeEvent(QEvent *e) override {
         QMainWindow::changeEvent(e);
         if (e->type() == QEvent::ActivationChange) coverGifs();
+        if (e->type() == QEvent::WindowStateChange) showFriend();
+    }
+    void showEvent(QShowEvent *e) override {
+        QMainWindow::showEvent(e);
+        showFriend();
+    }
+    void hideEvent(QHideEvent *e) override {
+        QMainWindow::hideEvent(e);
+        showFriend();
     }
     void dragEnterEvent(QDragEnterEvent *e) override {
         const auto *m = e->mimeData();
@@ -234,6 +252,8 @@ private:
         input->setText(typed);
         showPlace();
         showPeople();
+        showShare();
+        showUpdate();
         open("settings");
     }
 
@@ -322,6 +342,10 @@ private:
             if (last) moveGif(last, at);
         };
         col->addWidget(screenPicker);
+        friendHint = hint({});
+        friendHint->setAlignment(Qt::AlignCenter);
+        friendHint->hide();
+        col->addWidget(friendHint);
         auto *row = new QHBoxLayout;
         row->setSpacing(6);
         sizes = new QButtonGroup(w);
@@ -371,9 +395,43 @@ private:
         showFriend();
     }
     void showFriend() {
-        QSize size;
-        for (const Person &p : client.others) if (p.id == target || client.others.size() == 1) size = p.screen;
-        screenPicker->showScreen(size);
+        Person seen; // the chosen one, or the only one there is
+        for (const Person &p : client.others) if (p.id == target || client.others.size() == 1) seen = p;
+        const int watch = seen.share && isVisible() && !isMinimized() ? seen.id : 0;
+        if (watch != watched) screenPicker->picture = {};
+        watched = watch;
+        if (people) client.watch(watch);
+        screenPicker->showScreen(seen.screen);
+        friendHint->setVisible(seen.id && !seen.share);
+        friendHint->setText(T("Друг не включил показ экрана", "Your friend has not turned on screen view", "Друг не ввімкнув показ екрана"));
+    }
+
+    // ---- my screen on the friends' little one ----
+
+    void shareScreen(bool on) {
+        if (on == client.me.share) return;
+        client.me.share = on;
+        // Allowed for this channel only. Where the system asks every time, it is not remembered.
+        if (on && !ScreenSource::asksFirst()) settings.setValue("share", settings.value("channel"));
+        else settings.remove("share");
+        on ? source.open(screen()) : source.close();
+        if (people) client.introduce();
+        showShare();
+    }
+    void showShare() {
+        const bool on = client.me.share;
+        const QSignalBlocker quiet(shareBox);
+        shareBox->setChecked(on);
+        shareButton->setVisible(on);
+        shareButton->setText(watchers ? QString(T("● Твой экран видят: %1", "● Watching your screen: %1", "● Твій екран бачать: %1")).arg(watchers)
+                                      : T("Показ экрана включён", "Screen view is on", "Показ екрана ввімкнено"));
+        if (tray) tray->setToolTip(on ? "GIF Party: " + shareButton->text() : QString("GIF Party"));
+    }
+    void showUpdate() {
+        updateButton->setVisible(!updater.version.isEmpty());
+        updateButton->setEnabled(updater.percent < 0);
+        updateButton->setText(updater.percent < 0 ? T("Обновить до ", "Update to ", "Оновити до ") + updater.version
+                                                  : QString(T("Скачиваю %1%", "Downloading %1%", "Завантажую %1%")).arg(updater.percent));
     }
     QPointF place() const {
         const auto share = [](const QVariant &v) { return std::clamp(v.toDouble(), 0.0, 1.0); };
@@ -434,7 +492,16 @@ private:
         status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto *clear = tool(T("Убрать с экрана  Esc", "Clear the screen  Esc", "Прибрати з екрана  Esc"));
         connect(clear, &QPushButton::clicked, this, [this] { clearScreen(); });
+        shareButton = tool({});
+        connect(shareButton, &QPushButton::clicked, this, [this] { open("channel"); });
+        updateButton = new QPushButton;
+        updateButton->setObjectName("primary");
+        connect(updateButton, &QPushButton::clicked, this, [this] { updater.install(); });
+        shareButton->hide();
+        updateButton->hide();
         news->addWidget(status, 1);
+        news->addWidget(shareButton);
+        news->addWidget(updateButton);
         news->addWidget(clear);
         return news;
     }
@@ -696,6 +763,9 @@ private:
         form->addRow("YouTube, TikTok…", hint(Fetcher::ytDlpPath().isEmpty()
             ? T("Установи yt-dlp: такие ссылки скачивает она. Она нужна каждому, кто хочет их видеть.", "Install yt-dlp: it downloads such links. Everyone who wants to see them needs it.", "Встанови yt-dlp: такі посилання завантажує вона. Вона потрібна кожному, хто хоче їх бачити.")
             : T("Работает: yt-dlp найдена.", "Works: yt-dlp found.", "Працює: yt-dlp знайдено.")));
+        auto *look = new QPushButton(T("Проверить обновления", "Check for updates", "Перевірити оновлення"));
+        connect(look, &QPushButton::clicked, this, [this] { updater.check(true); });
+        form->addRow(T("Версия ", "Version ", "Версія ") + QCoreApplication::applicationVersion(), look);
         form->addRow(T("Горячие клавиши", "Hotkeys", "Гарячі клавіші"), hint(Hotkeys::Supported
             ? T("Правый клик по карточке → «Назначить клавишу». Ctrl+Shift+Backspace убирает всё с экрана.", "Right-click a card → “Set a key”. Ctrl+Shift+Backspace clears the screen.", "Правий клік по картці → «Призначити клавішу». Ctrl+Shift+Backspace прибирає все з екрана.")
             : T("На Linux клавиши назначает сама система. Правый клик по карточке → «Скопировать команду для клавиши». Команда gifparty --clear убирает всё с экрана.", "On Linux the system sets the keys. Right-click a card → “Copy the command for a key”. The command gifparty --clear clears the screen.", "На Linux клавіші призначає сама система. Правий клік по картці → «Скопіювати команду для клавіші». Команда gifparty --clear прибирає все з екрана.")));
@@ -748,6 +818,10 @@ private:
         inviteShown->setAccessibleName(T("Приглашение", "Invite", "Запрошення"));
         copyButton = big({});
         in->addLayout(pair(inviteShown, copyButton));
+        shareBox = new QCheckBox(T("Показывать друзьям мой экран", "Show my screen to friends", "Показувати друзям мій екран"));
+        connect(shareBox, &QCheckBox::toggled, this, [this](bool on) { shareScreen(on); });
+        in->addWidget(shareBox);
+        in->addWidget(hint(T("Они увидят его уменьшенным, когда выбирают место для GIF. Его увидит каждый, у кого есть приглашение, поэтому не держи на экране личное. Выключить можно в любой момент.", "They see it scaled down while placing a GIF. Everyone who has the invite can see it, so keep private things off the screen. You can turn it off at any moment.", "Вони побачать його зменшеним, коли обирають місце для GIF. Його побачить кожен, хто має запрошення, тому не тримай на екрані особисте. Вимкнути можна будь-коли.")));
         auto *leave = new QPushButton(T("Выйти из канала", "Leave the channel", "Вийти з каналу"));
         in->addWidget(leave, 0, Qt::AlignLeft);
         col->addWidget(inside);
@@ -1253,6 +1327,17 @@ private:
             const QString mime = Fetcher::playableMime(p.bytes);
             loaded(id, {p.bytes, mime, mime.isEmpty() ? T("прислали неизвестный формат", "unknown format received", "надіслали невідомий формат") : ""});
         };
+        client.onWatched = [this](int n) {
+            watchers = n;
+            source.want(n > 0 && client.me.share);
+            showShare();
+        };
+        client.onScreen = [this](int, const QByteArray &jpeg) {
+            const QImage img = ScreenSource::read(jpeg);
+            if (img.isNull()) return;
+            screenPicker->picture = img;
+            screenPicker->update();
+        };
         client.onMove = [this](int id, QPointF pos) {
             if (!items.contains(id)) return;
             items[id].play.look.pos = pos;
@@ -1363,7 +1448,7 @@ private:
         }
         const bool sound = item.card.kind == "sound";
         if (!item.play.mine)
-            say(T("Прислали: ", "Received: ", "Надіслали: ") + item.card.title + (sound ? QString() : T(". Тащи мышью по экрану, правый клик убирает", ". Drag it around the screen, right-click removes it", ". Тягни мишею по екрану, правий клік прибирає")));
+            say(T("Прислали: ", "Received: ", "Надіслали: ") + item.card.title + (sound ? QString() : T(". Можно двигать мышью по экрану", ". You can drag it around the screen", ". Можна рухати мишею по екрану")));
         else if (people < 2)
             say(T("В канале только ты, никто этого не увидит", "Only you are in the channel, nobody will see it", "У каналі лише ти, ніхто цього не побачить"));
         else
@@ -1425,6 +1510,7 @@ private:
         clearScreen();
         client.close();
         channelEdit->clear();
+        shareScreen(false);
         settings.remove("channel");
         target = people = 0;
         targetName.clear();
@@ -1438,12 +1524,16 @@ private:
             return say(T("Нужны адрес сервера (ws:// или wss://) и код канала", "Enter the server address (ws:// or wss://) and the channel code", "Потрібні адреса сервера (ws:// або wss://) і код каналу"));
         settings.setValue("server", serverEdit->text().trimmed());
         if (!localServer()) settings.setValue("home", settings.value("server"));
+        const QString last = settings.value("channel").toString();
         settings.setValue("channel", code);
         clearScreen();
         played.clear();
         target = people = 0;
         targetName.clear();
-        client.me = {0, settings.value("name").toString(), screen()->size()};
+        const bool share = settings.value("share").toString() == code || (client.me.share && last == code);
+        if (!share) shareScreen(false);
+        client.me = {0, settings.value("name").toString(), screen()->size(), client.me.share};
+        if (share) shareScreen(true);
         client.open(url, code);
         showPeople();
         showChannel(T("Подключаюсь…", "Connecting…", "Під’єднуюся…"), theme(themeName()).dim);
@@ -1564,7 +1654,9 @@ private:
     QElapsedTimer sinceSent;
     int people = 0, searchId = 0, target = 0; // target: Person::id, 0 is everyone
     QString targetName;
-    QPushButton *more;
+    QPushButton *more, *shareButton, *updateButton;
+    int watched = 0, watchers = 0; // whose screen I see; how many see mine
+    ScreenSource source;
     bool filling = false;
 
     QTreeWidget *side;
@@ -1577,10 +1669,10 @@ private:
     QWidget *ideas, *outside, *inside;
     QFrame *composer;
     QButtonGroup *kinds, *sizes;
-    QCheckBox *stickers, *hostBox, *showOthers, *hearOthers;
+    QCheckBox *stickers, *hostBox, *showOthers, *hearOthers, *shareBox;
     QComboBox *themeBox, *languageBox, *friendBox;
     QListWidget *list = nullptr;
-    QLabel *heading, *empty, *status, *volumeIcon, *dropHint, *peopleTitle;
+    QLabel *heading, *empty, *status, *volumeIcon, *dropHint, *peopleTitle, *friendHint;
     QSlider *volume;
     QSystemTrayIcon *tray = nullptr;
 };

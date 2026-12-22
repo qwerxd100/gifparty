@@ -153,6 +153,33 @@ int main(int argc, char **argv) {
     a.play(QUrl("https://example.com/two.gif"), "two", one);
     spin(300);
     CHECK(gotA == 2 && gotB == 0 && got3 == 1);
+    // A shared screen: only its watchers get it, and only while it is allowed.
+    int watchers = 0, seenA = 0, seenB = 0;
+    c3.onWatched = [&](int n) { watchers = n; };
+    a.onScreen = [&](int, const QByteArray &d) { if (d == "jpeg") ++seenA; };
+    b.onScreen = [&](int, const QByteArray &) { ++seenB; };
+    const int c3Id = a.others[1].id;
+    a.watch(c3Id);
+    spin(150);
+    CHECK(watchers == 0); // not shared yet
+    c3.me.share = true;
+    c3.introduce();
+    spin(150);
+    CHECK(watchers == 1 && a.others[1].share);
+    c3.sendScreen("jpeg");
+    spin(250);
+    CHECK(seenA == 1 && seenB == 0);
+    c3.sendScreen("jpeg");
+    c3.sendScreen(QByteArray(Server::MaxPictureBytes + 1, 'x'));
+    spin(250);
+    CHECK(seenA == 2);
+    c3.me.share = false;
+    c3.introduce();
+    c3.me.share = true; // a client that keeps sending after it said no
+    c3.sendScreen("jpeg");
+    spin(250);
+    CHECK(seenA == 2 && watchers == 0);
+    a.watch(0);
     c3.close();
     spin(200);
 

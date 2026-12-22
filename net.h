@@ -31,6 +31,7 @@ struct Person {
     int id = 0;             // given by the server
     QString name;           // may be empty
     QSize screen;           // empty if unknown
+    bool share = false;     // lets the others see small pictures of the screen
 };
 struct Play {
     int id;
@@ -71,6 +72,7 @@ public:
     static constexpr int BarrierMs = 5000;    // how long the first ready client waits for the others
     static constexpr int MaxWaitMs = 120000;  // nobody is ready
     static constexpr int MaxPeers = 500;
+    static constexpr int MaxPictureBytes = 150 * 1024, MinPictureGapMs = 200; // of a shared screen
     static constexpr int MaxListed = 50;   // people named in one channel
     static constexpr int LeadMs = 300;     // time for "start" to reach everyone
     static constexpr int MinPlayGapMs = 1000;
@@ -94,7 +96,7 @@ public:
 
 private:
     struct Peer { QString channel; qint64 lastPlay = -MinPlayGapMs; qint64 lastSeen = 0;
-                  int id = 0; QString name; int w = 0, h = 0; QList<int> own; qint64 second = 0; int moves = 0; };
+                  int id = 0; QString name; int w = 0, h = 0; bool share = false; int watching = 0, watchers = 0; qint64 lastPicture = 0; QList<int> own; qint64 second = 0; int moves = 0; };
     struct Round { QString channel; QSet<QWebSocket *> waiting; bool counting = false; };
 
     void accept(QWebSocket *s) {
@@ -115,7 +117,10 @@ private:
         });
         QObject::connect(s, &QWebSocket::binaryMessageReceived, &ws, [this, s](const QByteArray &m) {
             const qsizetype head = m.left(MaxTextBytes).indexOf('\n');
-            if (head > 0 && m.size() > head + 1) launch(s, unpack(QString::fromUtf8(m.left(head))), m.mid(head + 1));
+            if (head <= 0 || m.size() <= head + 1) return;
+            const auto about = unpack(QString::fromUtf8(m.left(head)));
+            if (about["t"].toString() == "screen") picture(s, m.mid(head + 1));
+            else launch(s, about, m.mid(head + 1));
         });
         QObject::connect(s, &QWebSocket::disconnected, &ws, [this, s] {
             const Peer gone = peers.take(s);
@@ -123,6 +128,7 @@ private:
             for (int id : rounds.keys()) ready(s, id, false);
             for (int id : gone.own) broadcast(ch, {{"t", "stop"}, {"id", id}}); // nobody is left to take them off the others' screens
             announce(ch);
+            countWatchers(ch);
             s->deleteLater();
         });
     }
@@ -140,6 +146,10 @@ private:
             introduce(p, m);
         } else if (t == "me" && !p.channel.isEmpty()) {
             if (!tooMany(p)) introduce(p, m);
+        } else if (t == "watch" && !p.channel.isEmpty()) {
+            if (tooMany(p)) return;
+            p.watching = m["id"].toInt();
+            countWatchers(p.channel);
         } else if (t == "ready") {
             ready(s, m["id"].toInt(), m["ok"].toBool());
         } else if ((t == "move" || t == "stop") && p.own.contains(m["id"].toInt())) {
@@ -184,7 +194,30 @@ private:
         p.name = m["name"].toString().simplified().left(24);
         p.w = std::clamp(m["w"].toInt(), 0, 20000);
         p.h = std::clamp(m["h"].toInt(), 0, 20000);
-        announce(p.channel);
+        p.share = m["share"].toBool();
+        const QString ch = p.channel;
+        announce(ch);
+        countWatchers(ch);
+    }
+    // Pictures of a screen go only to those who look at it, and only while its owner allows it.
+    void picture(QWebSocket *s, const QByteArray &jpeg) {
+        if (!peers.contains(s)) return;
+        Peer &p = peers[s];
+        if (!p.share || jpeg.size() > MaxPictureBytes || clock.elapsed() - p.lastPicture < MinPictureGapMs) return;
+        p.lastPicture = clock.elapsed();
+        const QByteArray out = pack({{"t", "screen"}, {"id", p.id}}).toUtf8() + '\n' + jpeg;
+        for (auto *peer : members(p.channel))
+            if (peer != s && peers[peer].watching == p.id && peer->bytesToWrite() < 2 * MaxPictureBytes) peer->sendBinaryMessage(out); // a slow one skips some
+    }
+    void countWatchers(const QString &ch) {
+        const auto all = members(ch);
+        QHash<int, int> n;
+        for (auto *s : all) if (peers[s].watching != peers[s].id) ++n[peers[s].watching];
+        for (auto *s : all) {
+            Peer &p = peers[s];
+            const int now = p.share ? n.value(p.id) : 0;
+            if (std::exchange(p.watchers, now) != now) s->sendTextMessage(pack({{"t", "watched"}, {"n", now}}));
+        }
     }
     bool tooMany(Peer &p) const {
         if (const qint64 second = clock.elapsed() / 1000; std::exchange(p.second, second) != second) p.moves = 0;
@@ -218,7 +251,7 @@ private:
             QJsonArray others;
             for (auto *o : all) {
                 const Peer &p = peers[o];
-                if (o != s && others.size() < MaxListed) others << QJsonObject{{"id", p.id}, {"name", p.name}, {"w", p.w}, {"h", p.h}};
+                if (o != s && others.size() < MaxListed) others << QJsonObject{{"id", p.id}, {"name", p.name}, {"w", p.w}, {"h", p.h}, {"share", p.share}};
             }
             s->sendTextMessage(pack({{"t", "peers"}, {"n", int(all.size())}, {"others", others}}));
         }
@@ -239,6 +272,8 @@ public:
     std::function<void(int id, QPointF pos)> onMove; // the sender drags it
     std::function<void(int id)> onStop;              // the sender took it away
     std::function<void(int people)> onPeers;        // 0: disconnected
+    std::function<void(int people)> onWatched;      // how many look at my screen
+    std::function<void(int id, const QByteArray &jpeg)> onScreen;
     Person me;            // set before open(), then introduce()
     QList<Person> others; // up to date when onPeers is called
 
@@ -265,6 +300,8 @@ public:
         QObject::connect(&ws, &QWebSocket::disconnected, &ws, [this] {
             pinger.stop();
             others.clear();
+            watching = 0;
+            if (onWatched) onWatched(0);
             if (onPeers) onPeers(0);
             retry.start();
         });
@@ -295,7 +332,14 @@ public:
         retry.stop();
     }
     void introduce(const QString &how = "me") {
-        send({{"t", how}, {"ch", channel}, {"name", me.name}, {"w", me.screen.width()}, {"h", me.screen.height()}});
+        send({{"t", how}, {"ch", channel}, {"name", me.name}, {"w", me.screen.width()}, {"h", me.screen.height()}, {"share", me.share}});
+    }
+    void watch(int id) { // 0: nobody
+        if (std::exchange(watching, id) != id) send({{"t", "watch"}, {"id", id}});
+    }
+    void sendScreen(const QByteArray &jpeg) {
+        if (!me.share || ws.bytesToWrite() > 0) return; // the connection is busy: the next picture will do
+        ws.sendBinaryMessage(QByteArray("{\"t\":\"screen\"}\n") + jpeg);
     }
     void play(const QUrl &u, const QString &name, const Look &look) {
         QJsonObject o = describe(name, look);
@@ -335,13 +379,17 @@ private:
             others.clear();
             for (const auto &v : m["others"].toArray()) {
                 const auto o = v.toObject();
-                others << Person{o["id"].toInt(), o["name"].toString().simplified().left(24), {o["w"].toInt(), o["h"].toInt()}};
+                others << Person{o["id"].toInt(), o["name"].toString().simplified().left(24), {o["w"].toInt(), o["h"].toInt()}, o["share"].toBool()};
             }
             if (onPeers) onPeers(m["n"].toInt());
         } else if (t == "prepare") {
             const auto unit = [&](const char *k) { return std::clamp(m[k].toDouble(), 0.0, 1.0); };
             if (onPrepare) onPrepare({m["id"].toInt(), QUrl(m["url"].toString()), m["name"].toString().left(100), m["mine"].toBool(),
                                       {m["sound"].toBool(), std::clamp(m["size"].toInt(1), 0, 2), {unit("x"), unit("y")}}, file});
+        } else if (t == "watched") {
+            if (onWatched) onWatched(m["n"].toInt());
+        } else if (t == "screen") {
+            if (onScreen && m["id"].toInt() == watching) onScreen(watching, file);
         } else if (t == "start") {
             if (onStart) onStart(m["id"].toInt(), m["at"].toInteger() - offset());
         } else if (t == "move") {
@@ -362,6 +410,7 @@ private:
     QString channel;
     QList<Sample> samples;
     qint64 lastPong = 0;
+    int watching = 0;
     QTimer pinger, retry;
     QWebSocket ws;
 };

@@ -41,3 +41,11 @@ Name: "{autodesktop}\GIF Party"; Filename: "{app}\gifparty.exe"; Tasks: desktopi
 
 [Run]
 Filename: "{app}\gifparty.exe"; Description: "{cm:LaunchProgram,GIF Party}"; Flags: nowait postinstall skipifsilent
+; started by the program itself: open it again
+Filename: "{app}\gifparty.exe"; Flags: nowait; Check: Updating
+
+[Code]
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;

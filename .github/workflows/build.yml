@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-websockets qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-imageformats layer-shell-qt ttf-dejavu
+      - run: pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-websockets qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-imageformats layer-shell-qt ttf-dejavu python
       - uses: actions/checkout@v7
       - name: Build and test
         env:
@@ -21,6 +21,7 @@ jobs:
           (cd build/app && qmake6 ../../gifparty.pro && make -j4)
           (cd build/net && qmake6 ../../tests/test.pro && make && ./nettest)
           (cd build/ui && qmake6 ../../tests/ui.pro && make && ./uitest)
+          ./tests/update.sh build/app/gifparty
           make -C build/app INSTALL_ROOT="$PWD/pkg" install
           tar -czf gifparty-linux-x86_64.tar.gz -C pkg usr
       - name: Install the way README says
@@ -76,7 +77,8 @@ jobs:
           cd ..\ui
           qmake ..\..\tests\ui.pro CONFIG+=release || exit /b 1
           nmake /nologo release || exit /b 1
-          release\uitest.exe || exit /b 1
+          mkdir ..\..\shots
+          release\uitest.exe ..\..\shots || exit /b 1
           cd ..\..
           copy build\app\release\gifparty.exe gifparty\ || exit /b 1
           windeployqt --release --no-compiler-runtime --no-translations gifparty\gifparty.exe || exit /b 1
@@ -99,6 +101,7 @@ jobs:
           }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\GIF Party.lnk")) { throw 'no entry in the Start menu' }
           ./tests/windows-smoke.ps1 -App "$dir\gifparty.exe" -Out "$PWD/screen.png"
+          ./tests/update.ps1 -Dir $dir -Setup "$PWD/gifparty-setup.exe"
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           Start-Sleep 5
           if (Test-Path "$dir\gifparty.exe") { throw 'still there after the uninstall' }
@@ -106,7 +109,9 @@ jobs:
         if: always()
         with:
           name: windows-screen
-          path: screen.png
+          path: |
+            screen.png
+            shots/*.png
       - run: Compress-Archive gifparty gifparty-windows-x64.zip
         shell: pwsh
       - uses: actions/upload-artifact@v7

@@ -23,6 +23,12 @@ jobs:
           (cd build/ui && qmake6 ../../tests/ui.pro && make && ./uitest)
           make -C build/app INSTALL_ROOT="$PWD/pkg" install
           tar -czf gifparty-linux-x86_64.tar.gz -C pkg usr
+      - name: Install the way README says
+        run: |
+          useradd -m builder && cp -r . /home/builder/gifparty && chown -R builder /home/builder/gifparty
+          su builder -c 'cd ~/gifparty && makepkg'
+          pacman -U --noconfirm /home/builder/gifparty/gifparty-*.pkg.tar.*
+          gifparty --help
       - uses: actions/upload-artifact@v7
         with:
           name: gifparty-linux

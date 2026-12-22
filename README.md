@@ -30,14 +30,15 @@ GIF, видео и звуки появляются поверх всего на 
 
 **Windows 10/11:** скачай `gifparty-setup.exe` из Releases и запусти, права администратора не нужны. Программа не подписана, поэтому Windows может один раз предупредить: «Подробнее» → «Выполнить в любом случае». Без установки: `gifparty-windows-x64.zip`.
 
-**Arch Linux:**
+**Arch Linux, CachyOS, Manjaro:**
 
-    sudo pacman -S --needed base-devel qt6-base qt6-websockets qt6-multimedia qt6-svg qt6-imageformats layer-shell-qt
-    mkdir -p build/app && cd build/app
-    qmake6 ../../gifparty.pro PREFIX=/usr && make
-    sudo make install
+```bash
+git clone https://github.com/qwerxd100/gifparty && cd gifparty && makepkg -si
+```
 
-На других дистрибутивах нужны те же библиотеки для Qt 6. Оверлей работает через layer-shell (niri, KDE, Hyprland, Sway), на X11 обычным окном, на GNOME через XWayland.
+Обновить: `git pull && makepkg -si` в той же папке. Удалить: `sudo pacman -R gifparty`.
+
+На других дистрибутивах нужны Qt 6 (base, websockets, multimedia, svg, imageformats) и layer-shell-qt, затем `qmake6 gifparty.pro PREFIX=/usr && make && sudo make install`. Оверлей работает через layer-shell (niri, KDE, Hyprland, Sway), на X11 обычным окном, на GNOME через XWayland.
 
 ## Как начать
 

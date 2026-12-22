@@ -2,3 +2,6 @@ build/
 *.local.md
 .qmake.stash
 *.pro.user
+/src/
+/pkg/
+*.pkg.tar.*

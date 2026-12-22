@@ -25,15 +25,13 @@ public:
     std::function<void(const QString &)> onSay;   // for the status line
     QString version;                              // the newer one; empty: none known
     int percent = -1;                             // of the download; -1: not downloading
-    bool installNow = false;                      // --update: do not wait for the button
 
-    void start() {
-        timer.setInterval(6 * 3600 * 1000);
+    void start(bool installNow) {
         connect(&timer, &QTimer::timeout, this, [this] { check(false); });
-        timer.start();
-        QTimer::singleShot(installNow ? 0 : 4000, this, [this] { check(installNow); });
+        timer.start(6 * 3600 * 1000);
+        QTimer::singleShot(installNow ? 0 : 4000, this, [=, this] { check(installNow, installNow); });
     }
-    void check(bool loud) {
+    void check(bool loud, bool installNow = false) { // installNow, from --update: do not wait for the button
         if (percent >= 0) return;
         auto *r = get(QUrl(qEnvironmentVariable("GIFPARTY_UPDATE_URL", "https://api.github.com/repos/qwerxd100/gifparty/releases/latest")));
         connect(r, &QNetworkReply::finished, this, [=, this] {
@@ -49,7 +47,6 @@ public:
                 return;
             }
             version = found.toString();
-            page = QUrl("https://github.com/qwerxd100/gifparty/releases/latest");
             file.clear();
             for (const auto &v : o["assets"].toArray()) {
                 const auto a = v.toObject();
@@ -64,7 +61,7 @@ public:
     void install() {
         if (version.isEmpty() || percent >= 0) return;
         if (!inPlace() || !urlAllowed(file) || !digest.startsWith("sha256:")) { // unpacked from the zip, or owned by the system's package manager
-            QDesktopServices::openUrl(page);
+            QDesktopServices::openUrl(QUrl("https://github.com/qwerxd100/gifparty/releases/latest"));
             return;
         }
         percent = 0;
@@ -80,7 +77,7 @@ public:
             const bool ok = !r->error() && sum == digest && replace(bytes);
             percent = -1;
             onChange();
-            if (ok) QCoreApplication::quit();
+            if (ok) QCoreApplication::exit(); // quit() asks the window, which would rather stay in the tray
             else onSay(T("Обновление не установилось, программа осталась прежней", "The update was not installed, the program is unchanged", "Оновлення не встановилося, програма лишилася попередньою"));
         });
     }
@@ -90,10 +87,9 @@ private:
     static QString fileName() { return "gifparty-setup.exe"; }
     static bool inPlace() { return QFile::exists(QCoreApplication::applicationDirPath() + "/unins000.exe"); }
     static bool replace(const QByteArray &setup) {
-        QTemporaryDir dir;
-        dir.setAutoRemove(false); // the installer runs from there after this program is gone
+        const QDir dir(QDir::tempPath() + "/gifparty-update"); // stays: the installer runs from there after this program is gone
         QFile f(dir.filePath(fileName()));
-        if (!f.open(QIODevice::WriteOnly) || f.write(setup) != setup.size()) return false;
+        if (!dir.mkpath(".") || !f.open(QIODevice::WriteOnly) || f.write(setup) != setup.size()) return false;
         f.close();
         return QProcess::startDetached(f.fileName(), {"/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"});
     }
@@ -133,6 +129,6 @@ private:
 
     QNetworkAccessManager net;
     QTimer timer;
-    QUrl page, file;
+    QUrl file;
     QString digest;
 };

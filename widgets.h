@@ -5,7 +5,6 @@
 #include <QImage>
 #include <QElapsedTimer>
 #include <QKeyEvent>
-#include <QListView>
 #include <QMouseEvent>
 #include <QPainterPath>
 #include <QStyledItemDelegate>
@@ -191,9 +190,9 @@ public:
             const QRectF line = strip.adjusted(11, 20, -11, -8);
             p->drawText(line, Qt::AlignLeft | Qt::AlignVCenter, p->fontMetrics().elidedText(i.data(Qt::DisplayRole).toString(), Qt::ElideRight, int(line.width())));
         }
-        const auto disc = [&](const QRectF &r) {
+        const auto disc = [&](const QRectF &r, const QColor &color = QColor(0, 0, 0, 150)) {
             p->setPen(Qt::NoPen);
-            p->setBrush(QColor(0, 0, 0, 150));
+            p->setBrush(color);
             p->drawRoundedRect(r, r.height() / 2, r.height() / 2);
         };
         if (hover || fav) {
@@ -202,9 +201,7 @@ public:
             p->drawPixmap(r.topLeft() + QPoint(6, 6), drawIcon("fav", fav ? "#ffd34d" : "#ffffff", 18, fav));
         }
         if (const int turn = i.data(Turn).toInt()) { // its number in the series
-            p->setPen(Qt::NoPen);
-            p->setBrush(QColor(t.accent));
-            p->drawEllipse(plus(o.rect));
+            disc(plus(o.rect), t.accent);
             p->setPen(QColor(t.onAccent));
             p->drawText(plus(o.rect), Qt::AlignCenter, QString::number(turn));
         } else if (hover) {

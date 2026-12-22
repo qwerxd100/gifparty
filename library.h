@@ -3,11 +3,13 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUrl>
@@ -35,7 +37,10 @@ public:
         dir.mkpath("thumbs");
         dir.mkpath("files");
         QFile f(dir.filePath("library.json"));
-        if (!f.open(QIODevice::ReadOnly)) return;
+        if (!f.open(QIODevice::ReadOnly)) {
+            unread = f.exists();
+            return;
+        }
         const auto doc = QJsonDocument::fromJson(f.readAll());
         if (!doc.isObject()) { // keep the damaged file: the next save would overwrite it
             f.close();
@@ -48,9 +53,16 @@ public:
             cards << Card{o["url"].toString(), o["title"].toString(), o["kind"].toString(), o["folder"].toString(),
                           o["hotkey"].toString(), o["fav"].toBool(), o["played"].toInteger(), {}};
         }
+        // Pictures of friends' GIFs and copies that were never sent belong to no card.
+        QSet<QString> used;
+        for (const Card &c : cards) used << QFileInfo(thumbFile(c.url)).fileName() << QUrl(c.url).fileName();
+        for (const char *sub : {"thumbs", "files"})
+            for (const QFileInfo &old : QDir(dir.filePath(sub)).entryInfoList(QDir::Files))
+                if (!used.contains(old.fileName())) QFile::remove(old.filePath());
     }
 
     bool save() const {
+        if (unread) return false; // the old one is there but could not be read: keep it
         QJsonArray list;
         for (const Card &c : cards)
             list << QJsonObject{{"url", c.url}, {"title", c.title}, {"kind", c.kind}, {"folder", c.folder},
@@ -121,4 +133,5 @@ public:
 
 private:
     QDir dir;
+    bool unread = false;
 };

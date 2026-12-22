@@ -36,13 +36,11 @@ QToolTip { background: @panel; color: @text; border: 1px solid @line; }
 #side::item:hover, #side::item:selected { background: @hover; color: @text; }
 #side::item:first:selected, #side::item:first:hover { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }
 #side::item:last:selected, #side::item:last:hover { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }
-#heading { font-size: 16px; font-weight: 600; }
-#subtitle { font-size: 16px; font-weight: 600; }
+#heading, #subtitle { font-size: 16px; font-weight: 600; }
 #drop { background: @panel; border: 3px dashed @accent; border-radius: 20px; font-size: 26px; font-weight: 800; }
 #hint { color: @dim; }
 #title { font-size: 22px; font-weight: 700; }
 QLineEdit, QSpinBox, QComboBox, QKeySequenceEdit { background: @panel; border: 1px solid @line; border-radius: 8px; padding: 9px 12px; }
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: @accent; }
 QComboBox QAbstractItemView { background: @panel; selection-background-color: @hover; selection-color: @text; }
 QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid @dim; border-radius: 5px; background: @panel; }
@@ -53,14 +51,13 @@ QComboBox::down-arrow { image: url(:/down.svg); width: 12px; height: 12px; }
 QSpinBox::up-button, QSpinBox::down-button { border: none; background: transparent; width: 22px; }
 QPushButton, QToolButton { background: @panel; border: 1px solid @line; border-radius: 8px; padding: 9px 14px; }
 QPushButton:hover, QToolButton:hover { background: @hover; }
-QPushButton:focus, QToolButton:focus { border-color: @accent; }
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPushButton:focus, QToolButton:focus { border-color: @accent; }
 QPushButton:disabled { color: @dim; }
 #play { background: @accent; color: @onAccent; border: 1px solid @accent; font-weight: 700; padding: 6px 34px 6px 14px; }
 #play::menu-button { border: none; border-left: 1px solid @onAccent; width: 22px; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
-#play:focus { border-color: @text; }
 #play:disabled { background: @hover; color: @dim; border-color: @line; }
 #primary { background: @accent; color: @onAccent; border: 1px solid @accent; font-weight: 700; padding: 9px 20px; }
-#primary:focus { border-color: @text; }
+#play:focus, #primary:focus { border-color: @text; }
 #quiet { background: transparent; border-color: transparent; color: @dim; padding: 9px 0; text-align: left; }
 #quiet:hover, #quiet:focus { color: @accent; }
 #chip { border-radius: 15px; padding: 5px 13px; min-height: 18px; }
@@ -79,7 +76,7 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 )";
     // Longer names first, so that @onAccent is not cut by a shorter match.
     return s.replace("@onAccent", t.onAccent).replace("@accent", t.accent).replace("@panel", t.panel)
-        .replace("@hover", t.hover).replace("@line", t.line).replace("@text", t.text).replace("@mint", t.mint)
+        .replace("@hover", t.hover).replace("@line", t.line).replace("@text", t.text)
         .replace("@dim", t.dim).replace("@bg", t.bg);
 }
 

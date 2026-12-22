@@ -24,7 +24,16 @@ struct UiTest {
         f.close();
 
         setLanguage("ru");
+        {
+            MainWindow big; // closed while maximized: the next start must survive that
+            big.showMaximized();
+            until([] { return false; }, 100);
+        }
         MainWindow w;
+        w.showNormal();
+        w.resize(1080, 720);
+        w.playUrl("https://a.com/x.gif"); // in no channel: refused, not kept for later
+        CHECK(w.pending.isEmpty() && w.status->text().contains("канал"));
         w.show();
         const auto shot = [&](const QString &name) {
             until([] { return false; }, 60); // a rebuilt window needs a moment to lay itself out
@@ -91,6 +100,8 @@ struct UiTest {
         CHECK(MainWindow::isLink("tenor.com/view/cat-gif-1") && MainWindow::isLink(gif) && !MainWindow::isLink("funny cat"));
         CHECK(MainWindow::toUrl("http://a.com/x.gif") == QUrl("https://a.com/x.gif"));
         CHECK(MainWindow::toUrl(" tenor.com/view/1 ") == QUrl("https://tenor.com/view/1"));
+
+        CHECK(Fetcher::playableMime(QByteArray("\0\0\0\x20" "ftypavc1\0\0\0\0", 16) + QByteArray(100, '\0')) == "video/mp4");
 
         // What a page is about.
         const QUrl page("https://site.com/p");
@@ -306,7 +317,7 @@ struct UiTest {
         CHECK(palPictures == 0 && w.watchers == 0 && !w.shareButton->isVisible() && !w.settings.contains("share"));
 
         pal.close(); // the chosen one leaves: the choice goes back to everyone, and the window says so
-        CHECK(until([&] { return w.people == 2; }) && w.look(false).to == 0);
+        CHECK(until([&] { return w.people == 2; }) && w.look(false).to == 0 && w.status->text().contains("вышел"));
         thirdGot = palStopped = 0;
         third.onStop = [&](int) { ++palStopped; };
         w.clearScreen();
@@ -350,6 +361,17 @@ struct UiTest {
         w.clearScreen();
         until([] { return false; }, 1500);
         CHECK(w.items.isEmpty() && w.seriesAt < 0 && cameIds.size() == 3);
+        goneIds.clear();
+        w.seriesButton->click();
+        w.seriesButton->click(); // stopped before the server has answered
+        CHECK(until([&] { return cameIds.size() == 4 && goneIds == cameIds.mid(3); }) && w.items.isEmpty());
+        until([] { return false; }, 1200);
+        w.seriesButton->click();
+        CHECK(until([&] { return w.seriesNow > 0; }));
+        w.removeLast(); // the series goes on with the next one
+        CHECK(until([&] { return w.seriesNow > 0 && cameIds.size() == 6; }, 4000));
+        w.clearScreen();
+        until([] { return false; }, 1200);
         w.seriesClear->click();
         CHECK(w.series.isEmpty() && !w.seriesButton->isVisible());
         third.close();
@@ -530,6 +552,10 @@ struct UiTest {
         std::printf("rebuilt in %lld ms, smallest window %dx%d\n", (long long)rebuilt.elapsed(), w.minimumSizeHint().width(), w.minimumSizeHint().height());
         w.open("recent");
         shot("daylight");
+
+        w.say("x");
+        w.rebuild();
+        CHECK(w.status->text().contains("x")); // what was said stays
 
         // Another language: the window is rebuilt, the connection and the server stay.
         for (int i : {1, 2}) {

@@ -28,13 +28,12 @@ int main(int argc, char **argv) {
     QCommandLineParser cli;
     cli.addHelpOption();
     cli.addVersionOption();
-    const QCommandLineOption playOpt("play", "Play this link in the current channel.", "link");
-    const QCommandLineOption clearOpt("clear", "Remove everything from the screen.");
-    const QCommandLineOption updateOpt("update", "Install the newest version if there is one.");
-    const QCommandLineOption againOpt("again", "Send again what you sent last.");
-    const QCommandLineOption lastOpt("remove-last", "Take the newest of yours off your friends' screens.");
-    const QCommandLineOption randomOpt("random", "Send a random card from this folder; \"\" is Favourites.", "folder");
-    cli.addOptions({playOpt, clearOpt, updateOpt, againOpt, lastOpt, randomOpt});
+    cli.addOptions({{"play", "Play this link in the current channel.", "link"},
+                    {"clear", "Remove everything from the screen."},
+                    {"update", "Install the newest version if there is one."},
+                    {"again", "Send again what you sent last."},
+                    {"remove-last", "Take the newest of yours off your friends' screens."},
+                    {"random", "Send a random card from this folder; \"\" is Favourites.", "folder"}});
     cli.process(app);
 
     // One window per user profile; a second start hands its request over and exits.
@@ -43,14 +42,14 @@ int main(int argc, char **argv) {
     QLocalSocket running;
     running.connectToServer(name);
     if (running.waitForConnected(300)) {
-        running.write(pack({{"play", cli.value(playOpt)}, {"clear", cli.isSet(clearOpt)}, {"update", cli.isSet(updateOpt)},
-                            {"again", cli.isSet(againOpt)}, {"last", cli.isSet(lastOpt)}, {"random", cli.isSet(randomOpt)}, {"folder", cli.value(randomOpt)}}).toUtf8() + '\n');
+        running.write(pack({{"play", cli.value("play")}, {"clear", cli.isSet("clear")}, {"update", cli.isSet("update")},
+                            {"again", cli.isSet("again")}, {"last", cli.isSet("remove-last")}, {"random", cli.isSet("random")}, {"folder", cli.value("random")}}).toUtf8() + '\n');
         running.waitForBytesWritten(1000);
         running.disconnectFromServer();
         if (running.state() != QLocalSocket::UnconnectedState) running.waitForDisconnected(1000);
         return 0;
     }
-    if (cli.isSet(clearOpt) || cli.isSet(lastOpt)) return 0; // nothing is running, nothing to clear
+    if (cli.isSet("clear") || cli.isSet("remove-last")) return 0; // nothing is running, nothing to clear
 
     MainWindow w;
     QLocalServer second;
@@ -64,10 +63,7 @@ int main(int argc, char **argv) {
                 if (!s->canReadLine()) return;
                 const auto m = unpack(QString::fromUtf8(s->readLine()));
                 if (m["clear"].toBool()) w.clearScreen();
-                else if (m["update"].toBool()) {
-                    w.updater.installNow = true;
-                    w.updater.check(true);
-                }
+                else if (m["update"].toBool()) w.updater.check(true, true);
                 else if (m["again"].toBool()) w.playAgain();
                 else if (m["last"].toBool()) w.removeLast();
                 else if (m["random"].toBool()) w.playRandom(m["folder"].toString());
@@ -78,11 +74,10 @@ int main(int argc, char **argv) {
             read();
         }
     });
-    if (cli.isSet(playOpt)) w.playUrl(cli.value(playOpt));
-    if (cli.isSet(againOpt)) w.playAgain();
-    if (cli.isSet(randomOpt)) w.playRandom(cli.value(randomOpt));
+    if (cli.isSet("play")) w.playUrl(cli.value("play"));
+    if (cli.isSet("again")) w.playAgain();
+    if (cli.isSet("random")) w.playRandom(cli.value("random"));
     w.show();
-    w.updater.installNow = cli.isSet(updateOpt);
-    w.updater.start();
+    w.updater.start(cli.isSet("update"));
     return app.exec();
 }

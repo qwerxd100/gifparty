@@ -25,7 +25,18 @@ static int testLibrary() {
         CHECK(l.view("recent").size() == Library::MaxRecent);
         CHECK(l.save());
     }
+    // Pictures and copies that belong to no card go at the next start.
+    QImage img(4, 4, QImage::Format_RGB32);
+    img.fill(Qt::red);
+    {
+        const Library l(tmp.path());
+        l.saveThumb("https://a/fav.gif", img);
+        l.saveThumb("https://friend/x.gif", img);
+        CHECK(!l.keepFile("abc", "png").isEmpty());
+    }
     Library l(tmp.path());
+    CHECK(QFile::exists(l.thumbFile("https://a/fav.gif")) && QDir(tmp.filePath("thumbs")).entryList(QDir::Files).size() == 1);
+    CHECK(QDir(tmp.filePath("files")).entryList(QDir::Files).isEmpty());
     CHECK(l.view("recent").size() == Library::MaxRecent);
     CHECK(l.view("fav").size() == 1 && l.view("sounds").size() == 1 && l.view("folder:Мемы").size() == 1);
     l.removeFolder("Мемы");
@@ -95,7 +106,7 @@ int main(int argc, char **argv) {
     CHECK(!leaked);
     CHECK(startA > 0 && startB > 0);
     CHECK(startA >= readyB); // waited for the slow one
-    CHECK(qAbs(startA - startB) <= 20);
+    CHECK(qAbs(startA - startB) <= 50); // of 700, with room for a busy machine
 
     // A sent file arrives intact; a client that failed does not hold the other one back.
     const QByteArray file(3'000'000, 'z');

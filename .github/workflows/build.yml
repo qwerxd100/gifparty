@@ -1,0 +1,128 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-websockets qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-imageformats layer-shell-qt ttf-dejavu
+      - uses: actions/checkout@v7
+      - name: Build and test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p build/app build/net build/ui
+          (cd build/app && qmake6 ../../gifparty.pro && make -j4)
+          (cd build/net && qmake6 ../../tests/test.pro && make && ./nettest)
+          (cd build/ui && qmake6 ../../tests/ui.pro && make && ./uitest)
+          make -C build/app INSTALL_ROOT="$PWD/pkg" install
+          tar -czf gifparty-linux-x86_64.tar.gz -C pkg usr
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gifparty-linux
+          path: gifparty-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the way README says, with a local certificate
+        run: ./server/install.sh localhost 8443
+      - name: Test on this older Qt, and connect through HTTPS
+        run: |
+          mkdir -p build/net
+          (cd build/net && qmake6 ../../tests/test.pro && make && ./nettest)
+          code=$(curl -sk -o /dev/null -w '%{http_code}' --http1.1 --max-time 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGVzdHRlc3R0ZXN0dGVzdA==' https://localhost:8443/ || true)
+          echo "websocket handshake: $code"
+          [ "$code" = 101 ]
+          sudo ss -ltnp | grep 28765 | grep -q '127.0.0.1:28765'
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtwebsockets qtmultimedia qtimageformats
+          cache: true
+      - name: Build and test
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          mkdir build\app build\net build\ui gifparty
+          cd build\app
+          qmake ..\..\gifparty.pro CONFIG+=release || exit /b 1
+          nmake /nologo release || exit /b 1
+          cd ..\net
+          qmake ..\..\tests\test.pro CONFIG+=release || exit /b 1
+          nmake /nologo release || exit /b 1
+          release\nettest.exe || exit /b 1
+          cd ..\ui
+          qmake ..\..\tests\ui.pro CONFIG+=release || exit /b 1
+          nmake /nologo release || exit /b 1
+          release\uitest.exe || exit /b 1
+          cd ..\..
+          copy build\app\release\gifparty.exe gifparty\ || exit /b 1
+          windeployqt --release --no-compiler-runtime --no-translations gifparty\gifparty.exe || exit /b 1
+          copy "%VCToolsRedistDir%x64\Microsoft.VC143.CRT\*.dll" gifparty\ || exit /b 1
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path gifparty.pro -Pattern '^VERSION = (.+)$').Matches[0].Groups[1].Value
+          & $iscc /Qp "/DVersion=$version" windows-setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install it, run it on the desktop, remove it
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\GIF Party"
+          foreach ($i in 1, 2) { # the second time over the first, as an update does
+            $p = Start-Process ./gifparty-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -PassThru -Wait
+            if ($p.ExitCode) { throw "setup: $($p.ExitCode)" }
+          }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\GIF Party.lnk")) { throw 'no entry in the Start menu' }
+          ./tests/windows-smoke.ps1 -App "$dir\gifparty.exe" -Out "$PWD/screen.png"
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\gifparty.exe") { throw 'still there after the uninstall' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screen
+          path: screen.png
+      - run: Compress-Archive gifparty gifparty-windows-x64.zip
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gifparty-windows
+          path: |
+            gifparty-windows-x64.zip
+            gifparty-setup.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, server, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gifparty-*
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" gifparty-*.tar.gz gifparty-*.zip gifparty-setup.exe --title "GIF Party $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

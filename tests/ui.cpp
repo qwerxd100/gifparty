@@ -1,0 +1,377 @@
+// Drives the real window: hosts a server, joins, sends a file, sorts cards. With a folder as the
+// first argument it also saves a picture of every page there. Uses its own settings and library.
+#include "../window.h"
+#include <QTemporaryDir>
+#include <cstdio>
+
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+template <class F> static bool until(F ok, int ms = 5000) {
+    QElapsedTimer t;
+    t.start();
+    while (!ok() && t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    return ok();
+}
+
+struct UiTest {
+    static int run(const QString &shots) {
+        QTemporaryDir tmp;
+        const QString gif = tmp.filePath("dot.gif");
+        QFile f(gif);
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray::fromBase64("R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=="));
+        f.close();
+
+        setLanguage("ru");
+        MainWindow w;
+        w.show();
+        const auto shot = [&](const QString &name) {
+            until([] { return false; }, 60); // a rebuilt window needs a moment to lay itself out
+            if (!shots.isEmpty()) w.grab().save(shots + "/" + name + ".png");
+        };
+        CHECK(w.pages->currentIndex() == MainWindow::ChannelPage); // first start leads to the channel page
+        shot("channel");
+        const QSize start = w.size(); // smaller than asked for on a small desktop
+        CHECK(w.serverEdit->text().isEmpty() && w.hostBox->isVisible() && !w.joined() && w.outside->isVisible());
+        CHECK(until([] { return false; }, 200) || w.pages->currentIndex() == MainWindow::ChannelPage);
+
+        w.createChannel(); // no server yet: says so instead of failing
+        CHECK(!w.joined() && w.status->text().contains("Нужен сервер"));
+
+        w.hostBox->setChecked(true);
+        CHECK(w.server);
+        w.createChannel(); // one click: a new code, connected, the invite is in the clipboard
+        CHECK(until([&] { return w.people == 1; }));
+        CHECK(w.channelEdit->text().size() == 12 && QApplication::clipboard()->text().endsWith("#" + w.channelEdit->text()));
+        CHECK(w.inside->isVisible() && !w.outside->isVisible() && w.inviteShown->text() == w.invite());
+        shot("joined");
+        w.hostBox->parentWidget()->show();
+        shot("own");
+        w.leaveChannel();
+        CHECK(!w.joined() && w.outside->isVisible() && w.people == 0);
+        w.input->setText(QString("ws://localhost:%1/#ui-test").arg(Server::DefaultPort)); // an invite in the main field
+        w.submit(false);
+        CHECK(until([&] { return w.people == 1; }) && w.input->text().isEmpty());
+        const QString invite = w.invite();
+        CHECK(invite.startsWith("ws://") && invite.endsWith("#ui-test"));
+        {
+            w.settings.setValue("host", false); // the port is taken by w
+            MainWindow again; // the next start goes back to the same channel, also on a server nearby
+            CHECK(until([&] { return again.people == 2; }));
+            w.settings.setValue("host", true);
+        }
+        CHECK(until([&] { return w.people == 1; }));
+        CHECK(!w.acceptInvite("https://example.com/#x") && !w.acceptInvite("wss://example.com/"));
+
+        // My own file goes through the server and comes back as a card that can be played again.
+        w.volume->setValue(0);
+        w.sendFile(gif, "Точка");
+        CHECK(until([&] { return w.library.cards.size() == 1; }));
+        Card card = w.library.cards.first();
+        CHECK(card.title == "Точка" && card.kind == "gif" && card.url == QUrl::fromLocalFile(gif).toString());
+        CHECK(until([&] { return w.items.size() == 1 && w.items.begin()->overlay && w.items.begin()->at >= 0; }));
+        w.clearScreen();
+        CHECK(w.items.isEmpty());
+
+        w.sendFile(gif, "Точка"); // right after the first one
+        CHECK(w.status->text().contains("раза в секунду"));
+        until([] { return false; }, 1200);
+
+        // Not playable, and a link without https.
+        QFile text(tmp.filePath("a.txt"));
+        CHECK(text.open(QIODevice::WriteOnly) && text.write("hello") > 0);
+        text.close();
+        w.sendFile(text.fileName(), "text");
+        CHECK(w.status->text().contains("не GIF"));
+        w.playLink("ftp://example.com/a.gif", false);
+        CHECK(w.status->text().contains("https"));
+
+        // Links as people paste them.
+        CHECK(MainWindow::isLink("tenor.com/view/cat-gif-1") && MainWindow::isLink(gif) && !MainWindow::isLink("funny cat"));
+        CHECK(MainWindow::toUrl("http://a.com/x.gif") == QUrl("https://a.com/x.gif"));
+        CHECK(MainWindow::toUrl(" tenor.com/view/1 ") == QUrl("https://tenor.com/view/1"));
+
+        // What a page is about.
+        const QUrl page("https://site.com/p");
+        const auto pick = [&](const char *html) { return Fetcher::mediaFromPage(html, page).toString(); };
+        CHECK(pick(R"(<meta class="x" property="og:image" content="https://m.tenor.com/a.gif"><meta property="og:video" content="https://m.tenor.com/a.mp4">)") == "https://m.tenor.com/a.gif");
+        CHECK(pick(R"(<meta property="og:image" content="https://m/a.webp"/><meta property="og:image" content="https://m/a.gif?x=1&amp;y=2"/>)") == "https://m/a.gif?x=1&y=2");
+        CHECK(pick(R"(<meta content="http://m/a.jpg" property="og:image"><meta content="http://m/a.mp4" property="og:video">)") == "https://m/a.mp4");
+        CHECK(pick(R"(<meta property="og:image" content="/still.jpg"><source src="//cdn.site.com/v.webm">)") == "https://cdn.site.com/v.webm");
+        CHECK(pick(R"(<meta property="og:image" content="/still.jpg">)") == "https://site.com/still.jpg");
+        CHECK(pick("<html>nothing</html>").isEmpty());
+
+        // Dropping a file sends it; so does a bare picture, of which a copy is kept until the card goes.
+        QMimeData drop;
+        drop.setUrls({QUrl::fromLocalFile(gif)});
+        CHECK(w.take(&drop) && w.sinceSent.elapsed() < 500);
+        until([] { return false; }, 1200);
+        w.clearScreen();
+        QImage red(20, 20, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        QMimeData image;
+        image.setImageData(red);
+        CHECK(w.take(&image));
+        CHECK(until([&] { return w.library.cards.size() == 2; }));
+        const Card kept = w.library.cards.first();
+        CHECK(kept.url != card.url && QFile::exists(QUrl(kept.url).toLocalFile()));
+        w.clearScreen();
+        w.change(kept, [](Card &k) { k.played = 0; });
+        CHECK(!QFile::exists(QUrl(kept.url).toLocalFile()) && QFile::exists(gif));
+        until([] { return false; }, 1200);
+
+        // Favourites and folders.
+        w.library.folders << "Мемы";
+        w.change(card, [](Card &k) { k.fav = true; k.folder = "Мемы"; k.title = "Моя точка"; });
+        w.open("folder:Мемы");
+        CHECK(w.shown.size() == 1 && w.list->item(0)->text() == "Моя точка" && w.list->item(0)->data(CardPainter::Fav).toBool());
+        w.open("recent");
+        w.kinds->button(3)->click(); // sounds only
+        CHECK(w.shown.isEmpty());
+        w.kinds->button(0)->click();
+        shot("recent");
+
+        // The star on a card, and the card under the mouse.
+        const auto click = [&](QPoint at) {
+            for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent e(type, at, w.list->viewport()->mapToGlobal(at), Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(w.list->viewport(), &e);
+            }
+            until([] { return false; }, 50);
+        };
+        CHECK(w.list->count() == 1);
+        click(CardPainter::star(w.list->visualItemRect(w.list->item(0))).center());
+        CHECK(!w.library.find(card.url)->fav && w.items.isEmpty()); // the star does not play
+        click(CardPainter::star(w.list->visualItemRect(w.list->item(0))).center());
+        CHECK(w.library.find(card.url)->fav);
+        w.cardPainter->moving = w.list->model()->index(0, 0);
+        w.startPreview();
+        CHECK(until([&] { return !w.cardPainter->frame.isNull(); }, 1000));
+        w.stopPreview();
+        CHECK(!w.movie && w.cardPainter->frame.isNull());
+        click(w.list->visualItemRect(w.list->item(0)).center());
+        CHECK(until([&] { return !w.items.isEmpty(); }));
+        w.clearScreen();
+        CHECK(MainWindow::previewUrl("https://media.tenor.com/DimrKSoVMfoAAAAd/cat.gif") == QUrl("https://media.tenor.com/DimrKSoVMfoAAAAM/cat.gif"));
+        CHECK(MainWindow::previewUrl("https://media.tenor.com/6pEstueWz_wAAAAi/eye.gif") == QUrl("https://media.tenor.com/6pEstueWz_wAAAAj/eye.gif"));
+        CHECK(MainWindow::previewUrl("https://media1.giphy.com/media/v1.x/ID/giphy-downsized.gif?cid=1") == QUrl("https://media1.giphy.com/media/v1.x/ID/200w.gif"));
+        CHECK(MainWindow::previewUrl("https://example.com/a.gif").isEmpty());
+        w.input->setText("кот");
+        CHECK(w.playButton->text() == "Найти");
+        w.input->setText("https://a.com/x.gif");
+        CHECK(w.playButton->text() == "▶ Play");
+        w.input->clear();
+        w.typing.stop();
+
+        // Mine is only on the friends' screens and moves with the little screen; a friend's one I move here.
+        until([] { return false; }, 1200);
+        Client pal, third;
+        QPointF palSees;
+        int palStopped = 0, palId = 0, palGot = 0, thirdGot = 0;
+        pal.me = {0, "Лена", {1000, 1000}};
+        pal.onPrepare = [&](const Play &p) { p.mine ? void(palId = p.id) : void(++palGot); pal.ready(p.id); };
+        pal.onMove = [&](int, QPointF p) { palSees = p; };
+        pal.onStop = [&](int) { ++palStopped; };
+        third.onPrepare = [&](const Play &p) { if (!p.mine) ++thirdGot; third.ready(p.id); };
+        const QUrl here(QString("ws://localhost:%1").arg(Server::DefaultPort));
+        pal.open(here, "ui-test");
+        CHECK(until([&] { return w.people == 2; }));
+        third.open(here, "ui-test");
+        CHECK(until([&] { return w.people == 3; }));
+        CHECK(w.friendBox->count() == 3 && w.friendBox->itemText(1) == "Экран: Лена" && w.friendBox->itemText(2) == "Экран: Друг 2" && w.look(false).to == 0);
+        w.friendBox->setCurrentIndex(1);
+        CHECK(w.look(false).to == w.client.others[0].id && w.screenPicker->shape == QSizeF(1000, 1000));
+        shot("friend");
+        w.sendFile(gif, "Моя");
+        CHECK(until([&] { return w.items.size() == 1 && w.items.begin()->at >= 0; }));
+        until([] { return false; }, 500);
+        CHECK(palGot == 1 && thirdGot == 0); // only the chosen one
+        CHECK(!w.items.begin()->overlay->isVisible() && !w.grip.isVisible());
+        w.screenPicker->onPick({0.5, 0.25});
+        CHECK(until([&] { return (palSees - QPointF(0.5, 0.25)).manhattanLength() < 0.001; }));
+        pal.me.name = "Лена 2";
+        pal.introduce();
+        CHECK(until([&] { return w.friendBox->currentText() == "Экран: Лена 2"; }));
+
+        QFile again(gif);
+        CHECK(again.open(QIODevice::ReadOnly));
+        const QByteArray dot = again.readAll();
+        pal.sendFile(dot, "Друга", {});
+        CHECK(until([&] { return w.items.contains(palId) && w.items[palId].overlay && w.items[palId].overlay->isVisible(); }));
+        w.activateWindow();
+        CHECK(until([&] { return w.grip.isVisible(); }));
+        const auto touch = [&](QEvent::Type type, QPointF at, Qt::MouseButton button = Qt::LeftButton) {
+            QMouseEvent e(type, at, at, type == QEvent::MouseMove ? Qt::NoButton : button, type == QEvent::MouseButtonRelease ? Qt::NoButton : button, Qt::NoModifier);
+            QApplication::sendEvent(&w.grip, &e);
+        };
+        Overlay *theirs = w.items[palId].overlay;
+        const QSize scr = theirs->onScreen()->size();
+        palSees = {};
+        touch(QEvent::MouseButtonPress, theirs->where().center());
+        const QPoint hold = theirs->where().center() - theirs->where().topLeft();
+        touch(QEvent::MouseMove, QPoint(100, 50) + hold);
+        CHECK((theirs->where().topLeft() - QPoint(100, 50)).manhattanLength() <= 2 && w.grip.dragging());
+        touch(QEvent::MouseMove, QPointF(5000, 5000)); // stops at the edge
+        touch(QEvent::MouseButtonRelease, QPointF(5000, 5000));
+        CHECK(!w.grip.dragging() && theirs->where().bottomRight() == QPoint(scr.width() - 1, scr.height() - 1));
+        CHECK(w.grip.mask().contains(theirs->where().center()) && !w.grip.mask().contains(QPoint(5, 5)));
+        until([] { return false; }, 200);
+        CHECK(palSees.isNull()); // stays between me and my screen
+        pal.move(palId, {0, 1});
+        CHECK(until([&] { return theirs->where().topLeft() == QPoint(0, scr.height() - theirs->height()); }));
+        touch(QEvent::MouseButtonPress, theirs->where().center(), Qt::RightButton);
+        CHECK(until([&] { return w.items.size() == 1 && !w.grip.isVisible(); }) && palStopped == 0);
+
+        pal.close(); // the chosen one leaves: the choice goes back to everyone, and the window says so
+        CHECK(until([&] { return w.people == 2; }) && w.look(false).to == 0);
+        thirdGot = palStopped = 0;
+        third.onStop = [&](int) { ++palStopped; };
+        w.clearScreen();
+        until([] { return false; }, 1000);
+        for (int i = 0; i < 5; ++i) { // no time limit: the fifth takes the place of the first
+            w.sendFile(gif, "Моя");
+            until([] { return false; }, 1150);
+        }
+        CHECK(w.items.size() == MainWindow::MaxOnScreen && thirdGot == 5 && palStopped >= 1);
+        w.clearScreen();
+        CHECK(until([&] { return w.items.isEmpty() && palStopped >= 5; }));
+        third.close();
+        CHECK(until([&] { return w.people == 1; }));
+        w.settings.setValue("random", true);
+        w.showPlace();
+        w.open("recent");
+
+        // Search answers.
+        w.found = MainWindow::parseGiphy(R"({"data":[
+            {"title":"Cat","images":{"original":{"url":"https://media.giphy.com/o.gif"},"downsized":{"url":"https://media.giphy.com/d.gif"},"fixed_width_still":{"url":"https://media.giphy.com/s.gif"}}},
+            {"title":"No small one","images":{"original":{"url":"https://media.giphy.com/o2.gif"}}},
+            {"title":"Bad","images":{"original":{"url":"file:///etc/passwd"}}}]})");
+        CHECK(w.found.size() == 2 && w.found[0].url.endsWith("d.gif") && w.found[1].url.endsWith("o2.gif"));
+        CHECK(MainWindow::parseGiphy("not json").isEmpty());
+        CHECK(MainWindow::tenorSearch(" Funny  cat! ", false) == QUrl("https://tenor.com/search/funny-cat-gifs"));
+        CHECK(MainWindow::tenorSearch("кот", true).toString(QUrl::FullyEncoded) == "https://tenor.com/search/%D0%BA%D0%BE%D1%82-gifs?format=stickers");
+        CHECK(MainWindow::tenorSearch("!!!", false).isEmpty());
+        w.found = MainWindow::parseTenor(R"(<figure class="UniversalGifListItem clickable"><a href="/view/x-1"><div class="Gif"><picture><source srcset="https://media.tenor.com/DimrKSoVMfoAAAP1/a.mp4 244w"><img src="https://media.tenor.com/DimrKSoVMfoAAAAM/cat-memes.gif" width="180" alt="it&#039;s a cat" loading="lazy"></picture></div></a></figure>
+<figure class="UniversalGifListItem clickable"><a href="/view/y-2"><div class="Sticker"><img src="https://media.tenor.com/6pEstueWz_wAAAAm/side-eye.webp" width="180" alt="eye" loading="lazy"></div></a></figure><figure class="other"></figure>)");
+        CHECK(w.found.size() == 2 && w.found[0].title == "it's a cat");
+        CHECK(w.found[0].url == "https://media.tenor.com/DimrKSoVMfoAAAAd/cat-memes.gif");
+        CHECK(w.found[0].thumb == "https://media.tenor.com/DimrKSoVMfoAAAAN/cat-memes.png");
+        CHECK(w.found[1].url == "https://media.tenor.com/6pEstueWz_wAAAAi/side-eye.gif");
+        CHECK(MainWindow::parseTenor("<html></html>").isEmpty());
+        CHECK(MainWindow::tenorSearch("", false) == QUrl("https://tenor.com/")); // no words: what is popular
+        w.found.clear();
+        w.open("search");
+        ++w.searchId; // no network in this test: drop the answer
+        shot("search");
+
+        if (qEnvironmentVariableIsSet("GIFPARTY_LIVE")) { // the real sites; not in CI, where a network hiccup would fail the build
+            w.input->clear();
+            w.search();
+            CHECK(until([&] { return w.found.size() > 10 && w.webThumbs.size() > 9; }, 15000));
+            until([] { return false; }, 1500);
+            shot("popular");
+            w.cardPainter->moving = w.list->model()->index(1, 0);
+            w.startPreview();
+            CHECK(until([&] { return !w.cardPainter->frame.isNull(); }, 10000));
+            const QPointF at = w.list->visualItemRect(w.list->item(1)).center();
+            QHoverEvent hover(QEvent::HoverMove, at, w.list->viewport()->mapToGlobal(at), at);
+            QApplication::sendEvent(w.list->viewport(), &hover);
+            shot("hover");
+            w.stopPreview();
+            for (const char *words : {"funny cat", "кот"}) {
+                w.found.clear();
+                w.input->setText(words);
+                w.submit(false);
+                CHECK(until([&] { return w.found.size() > 10 && w.webThumbs.contains(w.found[5].thumb); }, 15000));
+            }
+            until([] { return false; }, 1500);
+            shot("live");
+            w.playRow(w.list->item(0));
+            CHECK(until([&] { return w.items.size() == 1 && w.items.begin()->overlay && w.items.begin()->at >= 0; }, 20000));
+            w.clearScreen();
+            w.stickers->setChecked(true);
+            CHECK(until([&] { return !w.found.isEmpty() && w.found[0].url.contains("AAAAi"); }, 15000));
+            until([] { return false; }, 1200);
+            std::printf("live search OK\n");
+        }
+
+        CHECK(w.look(false).pos == QPointF(-1, -1) && w.randomSpot->isChecked());
+        const auto mouse = [&](QEvent::Type type, QPointF at) {
+            QMouseEvent e(type, at, w.screenPicker->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(w.screenPicker, &e);
+        };
+        const QPointF middle(w.screenPicker->width() / 2.0, 60);
+        mouse(QEvent::MouseButtonPress, middle); // the middle of the little screen
+        CHECK(!w.randomSpot->isChecked() && (w.look(false).pos - QPointF(0.5, 0.5)).manhattanLength() < 0.01);
+        mouse(QEvent::MouseMove, middle + QPointF(16, -9)); // an eighth of the free room (128 x 72) each way
+        CHECK((w.look(false).pos - QPointF(0.625, 0.375)).manhattanLength() < 0.01);
+        shot("dragged");
+        mouse(QEvent::MouseMove, middle + QPointF(900, 900)); // never leaves the screen
+        mouse(QEvent::MouseButtonRelease, middle + QPointF(900, 900));
+        CHECK(w.look(false).pos == QPointF(1, 1));
+        w.randomSpot->click();
+        CHECK(w.look(false).pos == QPointF(-1, -1));
+        w.randomSpot->click(); // back to where it was left
+        CHECK(w.look(false).pos == QPointF(1, 1));
+        mouse(QEvent::MouseButtonPress, middle + QPointF(70, 40)); // taking it does not make it jump
+        CHECK(w.look(false).pos == QPointF(1, 1));
+        mouse(QEvent::MouseMove, middle + QPointF(30, 20));
+        w.themeBox->setCurrentIndex(1);
+        w.open("settings");
+        QElapsedTimer rebuilt;
+        rebuilt.start();
+        CHECK(until([&] { return w.themeBox->currentIndex() == 1 && w.centralWidget()->isVisible() && w.centralWidget()->size() == w.size(); }));
+        CHECK(w.size() == start && w.minimumSizeHint().height() < 640); // nothing made it grow
+        until([] { return false; }, 100);
+        shot("settings");
+        std::printf("rebuilt in %lld ms, smallest window %dx%d\n", (long long)rebuilt.elapsed(), w.minimumSizeHint().width(), w.minimumSizeHint().height());
+        w.open("recent");
+        shot("daylight");
+
+        // Another language: the window is rebuilt, the connection and the server stay.
+        for (int i : {1, 2}) {
+            w.open("settings");
+            w.languageBox->setCurrentIndex(i);
+            CHECK(until([&] { return w.side->topLevelItem(1)->text(0) == (i == 1 ? "Recent" : "Недавні"); }));
+            shot(i == 1 ? "english" : "ukrainian");
+            CHECK(w.people == 1 && w.server && w.hostBox->isChecked());
+            CHECK(w.channelButton->text() == (i == 1 ? "In channel: 1" : "У каналі: 1"));
+            CHECK(w.channelEdit->text() == "ui-test" && w.settings.value("language") == (i == 1 ? "en" : "uk"));
+        }
+
+        // The server goes away: nothing stays on screen, and the window says so.
+        until([] { return false; }, 1200);
+        w.sendFile(gif, "Точка");
+        CHECK(until([&] { return !w.items.isEmpty(); }));
+        w.hostBox->setChecked(false);
+        CHECK(until([&] { return w.people == 0; }));
+        CHECK(w.items.isEmpty() && !w.joined() && w.serverEdit->text().isEmpty());
+        if (qEnvironmentVariableIsSet("GIFPARTY_LIVE")) { // the usual server, as a newcomer meets it
+            w.serverEdit->setText(qEnvironmentVariable("GIFPARTY_LIVE"));
+            w.createChannel();
+            CHECK(until([&] { return w.people == 1; }, 10000) && w.home().startsWith("wss://") && w.invite().startsWith("wss://"));
+            until([] { return false; }, 1200);
+            w.sendFile(gif, "Точка");
+            CHECK(until([&] { return !w.items.isEmpty() && w.items.begin()->overlay && w.items.begin()->at >= 0; }, 10000));
+            w.leaveChannel();
+            std::printf("live server OK\n");
+        }
+        std::printf("OK\n");
+        return 0;
+    }
+};
+
+int main(int argc, char **argv) {
+    qputenv("QT_FFMPEG_PROTOCOL_WHITELIST", "data");
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("gifparty-test");
+    QCoreApplication::setApplicationName("gifparty-test");
+    QApplication app(argc, argv);
+    app.setStyle("Fusion");
+    app.setQuitOnLastWindowClosed(false);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QFile::remove(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/library.json");
+    return UiTest::run(argc > 1 ? argv[1] : "");
+}

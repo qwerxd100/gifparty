@@ -1,0 +1,212 @@
+#pragma once
+#include "net.h"
+#include <QAudioOutput>
+#include <QBuffer>
+#include <QGuiApplication>
+#include <QMediaPlayer>
+#include <QMouseEvent>
+#include <QMovie>
+#include <QPainter>
+#include <QPointer>
+#include <QScreen>
+#include <QTimer>
+#include <QVideoFrame>
+#include <QVideoSink>
+#include <QWidget>
+#include <QWindow>
+#include <functional>
+#include <utility>
+#ifdef HAVE_LAYER_SHELL
+#include <LayerShellQt/window.h>
+#endif
+
+// Shows a frameless window at this place of the screen, above everything.
+inline void showOnTop(QWidget *win, QScreen *scr, const QRect &at) {
+    win->setScreen(scr);
+    win->setGeometry(at.translated(scr->geometry().topLeft()));
+#ifdef HAVE_LAYER_SHELL
+    if (QGuiApplication::platformName() == "wayland") { // Wayland ignores "stay on top" and positions
+        using LayerShellQt::Window;
+        win->winId();
+        auto *w = Window::get(win->windowHandle());
+        w->setLayer(Window::LayerOverlay);
+        w->setAnchors(Window::Anchors(Window::AnchorTop | Window::AnchorLeft));
+        w->setMargins(QMargins(at.x(), at.y(), 0, 0));
+        w->setExclusiveZone(-1);
+        w->setKeyboardInteractivity(Window::KeyboardInteractivityNone);
+        w->setScope("gifparty");
+    }
+#endif
+    win->show();
+}
+
+// Lets the mouse take the playing GIFs. The GIFs themselves never see the mouse; this invisible window
+// covers the screen and is open only over them. It stands still, so a dragged GIF does not shake:
+// on Wayland a window that moves under the mouse gets positions counted from where it was before.
+class Grip : public QWidget {
+public:
+    std::function<void(int id, QPoint corner)> onDrag;
+    std::function<void(int id)> onRemove;
+
+    Grip() : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus) {
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setCursor(Qt::OpenHandCursor);
+    }
+    bool dragging() const { return held; }
+    // The newest is the last one.
+    void cover(QScreen *scr, const QList<std::pair<int, QRect>> &rects) {
+        gifs = rects;
+        if (held) return; // the mouse is ours until the button is let go
+        if (gifs.isEmpty() || !scr) return hide();
+        QRegion open;
+        for (const auto &[id, rect] : gifs) open += rect;
+        setMask(open);
+        if (!isVisible() || screen() != scr) showOnTop(this, scr, QRect(QPoint(), scr->size()));
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override { QPainter(this).fillRect(rect(), QColor(0, 0, 0, 1)); } // Windows lets clicks through fully clear pixels
+    void mousePressEvent(QMouseEvent *e) override {
+        for (auto it = gifs.crbegin(); it != gifs.crend(); ++it) {
+            if (!it->second.contains(e->pos())) continue;
+            const int id = it->first;
+            if (e->button() == Qt::RightButton && !held) return onRemove(id);
+            if (e->button() != Qt::LeftButton) return;
+            held = id;
+            from = e->pos() - it->second.topLeft();
+            return setCursor(Qt::ClosedHandCursor);
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *e) override { if (held) onDrag(held, e->pos() - from); }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if (e->button() != Qt::LeftButton || !held) return;
+        onDrag(std::exchange(held, 0), e->pos() - from);
+        setCursor(Qt::OpenHandCursor);
+    }
+
+private:
+    QList<std::pair<int, QRect>> gifs;
+    int held = 0; // ids start from 1
+    QPoint from;
+};
+
+// One playing GIF, video or sound. Clicks pass through it. Deletes itself when done.
+// shortcut: video frames are converted on the CPU, switch to QVideoWidget if large videos stutter.
+class Overlay : public QWidget {
+public:
+    std::function<void(const QImage &)> onPreview; // first picture, for the library card
+    std::function<void()> onPlaced; // it appeared or moved
+    std::function<void()> onLoaded; // called once, when begin() can start without delay
+
+    Overlay(const QByteArray &bytes, const QString &mime, const Look &look, float volume, int gifMs, QScreen *scr)
+        : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                               | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus),
+          look(look), gifMs(gifMs), scr(scr) {
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        buf.setData(bytes);
+        buf.open(QIODevice::ReadOnly);
+        if (mime.startsWith("image/")) {
+            movie = new QMovie(&buf, {}, this);
+            connect(movie, &QMovie::frameChanged, this, [this] { setFrame(movie->currentImage()); });
+            // A GIF with a finite loop count would otherwise freeze on its last frame.
+            connect(movie, &QMovie::finished, this, [this] { if (movie->frameCount() > 1) movie->start(); });
+        } else {
+            player = new QMediaPlayer(this);
+            audio = new QAudioOutput(this);
+            audio->setVolume(volume);
+            player->setAudioOutput(audio);
+            auto *sink = new QVideoSink(this);
+            player->setVideoSink(sink);
+            connect(sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &f) {
+                if (f.isValid() && (begun || onPreview)) setFrame(f.toImage());
+            });
+            connect(player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus s) {
+                if (s == QMediaPlayer::EndOfMedia || s == QMediaPlayer::InvalidMedia) finish();
+                if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia) loaded();
+            });
+            player->setSourceDevice(&buf);
+            player->pause(); // opens the decoder now rather than at the start moment
+        }
+    }
+    ~Overlay() { delete player; } // before buf, which it reads from another thread
+
+    // Where it is, counted from the corner of its screen; empty while it is not visible.
+    QRect where() const { return isVisible() ? at : QRect(); }
+    QScreen *onScreen() const { return scr; }
+    void moveTo(QPointF pos) {
+        look.pos = pos;
+        if (isVisible()) place();
+        update(); // Wayland applies the move with the next picture
+    }
+    // The position that puts its corner here.
+    QPointF posFor(QPoint corner) const {
+        const QSize room = scr ? scr->size() - at.size() : QSize();
+        return {std::clamp(corner.x() / double(std::max(1, room.width())), 0.0, 1.0), std::clamp(corner.y() / double(std::max(1, room.height())), 0.0, 1.0)};
+    }
+
+    // Call after setting onLoaded.
+    void load() {
+        if (movie) QTimer::singleShot(0, this, [this] { movie->jumpToFrame(0); loaded(); });
+    }
+    void begin(qint64 lateMs) {
+        begun = true;
+        if (movie) {
+            movie->start();
+            setFrame(frame); // a still picture sends no further frames
+            if (movie->state() == QMovie::NotRunning && frame.isNull()) return finish();
+            if (gifMs) QTimer::singleShot(gifMs, this, [this] { finish(); });
+        } else {
+            // A short clip without sound is a GIF in all but name.
+            if (!player->hasAudio() && player->duration() > 0 && player->duration() < (gifMs ? gifMs : 60000)) {
+                player->setLoops(QMediaPlayer::Infinite);
+                if (gifMs) QTimer::singleShot(gifMs, this, [this] { finish(); });
+            }
+            if (lateMs > 100 && lateMs < player->duration()) player->setPosition(lateMs);
+            player->play();
+            setFrame(frame);
+        }
+    }
+    void setVolume(float v) { if (audio) audio->setVolume(v); }
+    void finish() { hide(); deleteLater(); }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(rect(), frame);
+    }
+
+private:
+    void loaded() { if (auto f = std::exchange(onLoaded, {})) f(); }
+    void setFrame(const QImage &img) {
+        if (img.isNull()) return;
+        frame = img;
+        if (auto f = std::exchange(onPreview, {})) f(img);
+        if (!begun || look.soundOnly) return;
+        if (!isVisible()) place();
+        update();
+    }
+    void place() {
+        if (!scr) scr = QGuiApplication::primaryScreen();
+        if (!scr) return;
+        const QRect area = scr->geometry();
+        const QSize size = frame.size().scaled(area.size() / (look.size == 0 ? 5 : look.size == 1 ? 3 : 2), Qt::KeepAspectRatio).expandedTo({1, 1});
+        at = QRect(QPoint(int(look.pos.x() * (area.width() - size.width())), int(look.pos.y() * (area.height() - size.height()))), size);
+        showOnTop(this, scr, at);
+        if (onPlaced) onPlaced();
+    }
+
+    Look look;
+    int gifMs; // 0: until it is taken away
+    QRect at;
+    QPointer<QScreen> scr; // the monitor may be unplugged before the start
+    QBuffer buf;
+    QImage frame;
+    bool begun = false;
+    QMovie *movie = nullptr;
+    QMediaPlayer *player = nullptr;
+    QAudioOutput *audio = nullptr;
+};

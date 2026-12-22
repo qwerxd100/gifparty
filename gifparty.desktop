@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GIF Party
+Comment=GIF, видео и звуки на экранах друзей
+Exec=gifparty
+Icon=gifparty
+Categories=Network;AudioVideo;
+Terminal=false

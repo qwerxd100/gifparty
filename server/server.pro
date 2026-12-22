@@ -3,4 +3,4 @@ QT = core network websockets
 CONFIG += c++20 console
 TARGET = gifparty-server
 SOURCES = main.cpp
-HEADERS = ../net.h ../server.h
+HEADERS = ../effects.h ../net.h ../server.h

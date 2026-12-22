@@ -53,6 +53,8 @@ class MainWindow : public QMainWindow {
 
 public:
     static constexpr int MaxOnScreen = 4;
+    static constexpr int SeriesGifMs = 4000;       // a GIF in a series, then the next one is sent
+    static constexpr int SeriesPatienceMs = 20000; // for one that does not load
     enum Page { CardsPage, SettingsPage, ChannelPage };
 
     MainWindow() {
@@ -76,6 +78,8 @@ public:
         moveTimer.setSingleShot(true);
         moveTimer.setInterval(33);
         connect(&moveTimer, &QTimer::timeout, this, [this] { sendMoves(); });
+        seriesTimer.setSingleShot(true);
+        connect(&seriesTimer, &QTimer::timeout, this, [this] { nextInSeries(); });
         connect(&hovering, &QTimer::timeout, this, [this] { startPreview(); });
         updater.onChange = [this] { showUpdate(); };
         updater.onSay = [this](const QString &text) { say(text); };
@@ -114,6 +118,7 @@ public:
         else playLink(url, false);
     }
     void clearScreen() {
+        endSeries(false);
         const auto old = std::exchange(items, {});
         for (auto it = old.begin(); it != old.end(); ++it) {
             if (it->play.mine) client.stop(it.key()); // mine go from everyone's screen
@@ -254,6 +259,7 @@ private:
         showPeople();
         showShare();
         showUpdate();
+        showSeries();
         open("settings");
     }
 
@@ -373,6 +379,20 @@ private:
         });
         row->addWidget(randomSpot, 1);
         col->addLayout(row);
+        effectBox = new QComboBox;
+        effectBox->setAccessibleName(T("Эффект", "Effect", "Ефект"));
+        effectBox->setToolTip(T("Как GIF появится у друзей", "How the GIF appears on your friends’ screens", "Як GIF з’явиться в друзів"));
+        for (const QString &name : {T("Без эффекта", "No effect", "Без ефекту"), T("Влетает сбоку", "Flies in", "Влітає збоку"), T("Падает сверху", "Drops in", "Падає згори"),
+                                    T("Выпрыгивает", "Pops up", "Вистрибує"), T("Раскручивается", "Spins in", "Розкручується"), T("Проявляется", "Fades in", "Проявляється"),
+                                    T("Трясётся", "Shakes", "Трясеться"), T("Летает, как логотип DVD", "Bounces like the DVD logo", "Літає, як логотип DVD"), T("Прыгает", "Hops", "Стрибає"),
+                                    T("Качается", "Swings", "Гойдається"), T("Пульсирует", "Pulses", "Пульсує")}) effectBox->addItem(name); // in the order of Effect::Id
+        effectBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        effectBox->setCurrentIndex(std::clamp(settings.value("effect").toInt(), 0, Effect::Count - 1));
+        connect(effectBox, &QComboBox::activated, this, [this](int id) { // also when the same one is chosen again
+            settings.setValue("effect", id);
+            screenPicker->play(id);
+        });
+        col->addWidget(effectBox);
         return w;
     }
     // Everyone in the channel, and the one who was chosen.
@@ -557,6 +577,20 @@ private:
         row->addWidget(volumeIcon);
         row->addWidget(volume);
         row->addStretch();
+        seriesButton = tool({});
+        seriesButton->setToolTip(T("Показать друзьям одну за другой", "Show them to your friends one after another", "Показати друзям одну за одною"));
+        connect(seriesButton, &QPushButton::clicked, this, [this] { seriesAt < 0 ? startSeries() : endSeries(true); });
+        seriesClear = tool("✕");
+        seriesClear->setToolTip(T("Очистить серию", "Empty the series", "Очистити серію"));
+        seriesClear->setAccessibleName(seriesClear->toolTip());
+        connect(seriesClear, &QPushButton::clicked, this, [this] {
+            series.clear();
+            showSeries();
+        });
+        seriesButton->hide();
+        seriesClear->hide();
+        row->addWidget(seriesButton);
+        row->addWidget(seriesClear);
         row->addWidget(channelButton);
         row->addWidget(playButton);
         box->addLayout(row);
@@ -641,6 +675,8 @@ private:
         list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         list->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(list, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+            if (CardPainter::plus(list->visualItemRect(it)).contains(pressedAt))
+                return QTimer::singleShot(0, this, [this, c = shown[it->data(Qt::UserRole).toInt()]] { toggleInSeries(c); });
             if (!CardPainter::star(list->visualItemRect(it)).contains(pressedAt)) return playRow(it);
             // later: this rebuilds the list that is reporting the click
             QTimer::singleShot(0, this, [this, c = shown[it->data(Qt::UserRole).toInt()]] {
@@ -756,7 +792,7 @@ private:
         keyEdit->setPlaceholderText(T("необязательно: ключ Giphy", "optional: Giphy key", "необов’язково: ключ Giphy"));
         connect(keyEdit, &QLineEdit::editingFinished, this, [this] { settings.setValue("giphyKey", apiKey()); });
         form->addRow(T("Поиск GIF", "GIF search", "Пошук GIF"), keyEdit);
-        auto *get = hint(T("Поиск уже работает через Tenor. Чтобы искать в Giphy, нужен бесплатный ключ: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API.", "Search already works through Tenor. To search Giphy instead, get a free key: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API.", "Пошук уже працює через Tenor. Щоб шукати в Giphy, потрібен безкоштовний ключ: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API."));
+        auto *get = hint(T("Поиск уже работает через Tenor, а если он не ответит, через сайт Giphy. Чтобы всегда искать в Giphy, нужен бесплатный ключ: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API.", "Search already works through Tenor, and through the Giphy site if Tenor does not answer. To always search Giphy, get a free key: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API.", "Пошук уже працює через Tenor, а якщо він не відповість, через сайт Giphy. Щоб завжди шукати в Giphy, потрібен безкоштовний ключ: <a href='https://developers.giphy.com/dashboard/'>developers.giphy.com</a> → Create an App → API."));
         get->setOpenExternalLinks(true);
         get->setMinimumWidth(420); // or the form keeps room for more lines than there are
         form->addRow("", get);
@@ -967,7 +1003,7 @@ private:
         for (auto *x : tools) x->show();
         const QHash<QString, QString> names{{"recent", T("Недавно играло", "Last played", "Нещодавно грало")}, {"fav", T("Избранное", "Favourites", "Обране")}, {"sounds", T("Звуки", "Sounds", "Звуки")},
                                             {"here", T("Играло в канале", "Played in the channel", "Грало в каналі")}};
-        const QString site = apiKey().isEmpty() ? T(" на Tenor", " on Tenor", " на Tenor") : ", powered by GIPHY";
+        const QString site = foundAt == Tenor ? T(" на Tenor", " on Tenor", " на Tenor") : ", powered by GIPHY";
         heading->setText(!searching ? names.value(view, view.mid(7)) : (foundFor.isEmpty() ? T("Сейчас популярно", "Popular now", "Зараз популярно") : "«" + foundFor + "»") + site);
         const QList<Card> all = searching ? found : view == "here" ? played : library.view(view);
         const char *wanted[] = {"", "gif", "video", "sound"};
@@ -983,6 +1019,7 @@ private:
             it->setData(CardPainter::Picture, picture(c));
             it->setData(CardPainter::Kind, c.kind);
             it->setData(CardPainter::Fav, mine && mine->fav);
+            it->setData(CardPainter::Turn, inSeries(c) + 1);
             it->setData(CardPainter::Hotkey, mine ? mine->hotkey : QString());
             it->setData(CardPainter::NameAlways, !searching); // the names that come with a search are long and say little
             it->setToolTip(c.title.toHtmlEscaped());
@@ -1013,6 +1050,7 @@ private:
         menu.addAction(fav ? T("Убрать из избранного", "Remove from favourites", "Прибрати з обраного") : T("В избранное", "Add to favourites", "В обране"), this, [=, this] {
             change(c, [=](Card &k) { k.fav = !fav; });
         });
+        menu.addAction(inSeries(c) < 0 ? T("Добавить в серию", "Add to the series", "Додати до серії") : T("Убрать из серии", "Remove from the series", "Прибрати із серії"), this, [=, this] { toggleInSeries(c); });
         auto *folders = menu.addMenu(T("В папку", "Move to folder", "У папку"));
         for (const QString &f : library.folders)
             folders->addAction(f, this, [=, this] { change(c, [=](Card &k) { k.folder = f; }); });
@@ -1135,28 +1173,42 @@ private:
             pages->setCurrentIndex(CardsPage);
             fillCards();
         }
-        const bool giphy = !apiKey().isEmpty();
-        const QUrl url = giphy ? giphySearch(words) : tenorSearch(words, stickers->isChecked());
-        const int mine = ++searchId;
-        if (url.isEmpty()) return say(T("Ничего не нашлось", "Nothing found", "Нічого не знайшлося"));
+        ask(words, apiKey().isEmpty() ? Tenor : GiphyApi, ++searchId);
+    }
+    // One place after another until something is found.
+    enum Source { GiphyApi, Tenor, GiphySite, NoSource };
+    void ask(const QString &words, int from, int mine, const QString &trouble = {}) {
+        if (from == NoSource) {
+            found.clear();
+            foundFor = words;
+            if (view == "search") fillCards();
+            return say(trouble.isEmpty() ? T("Ничего не нашлось", "Nothing found", "Нічого не знайшлося") : trouble);
+        }
+        const bool clear = stickers->isChecked();
+        const QUrl url = from == GiphyApi ? giphySearch(words) : from == Tenor ? tenorSearch(words, clear) : giphySite(words, clear);
+        if (url.isEmpty()) return ask(words, from + 1, mine, trouble);
         QNetworkRequest req(url);
         req.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
-        req.setTransferTimeout(15000);
+        req.setTransferTimeout(8000);
         say(T("Ищу…", "Searching…", "Шукаю…"));
         auto *r = web.get(req);
         connect(r, &QNetworkReply::finished, this, [=, this] {
             r->deleteLater();
             if (mine != searchId) return; // a newer search is running
             const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (r->error()) // the error text would show the address with the key in it
-                return say(!giphy ? T("Поиск не удался: нет связи с Tenor", "Search failed: no connection to Tenor", "Пошук не вдався: немає зв’язку з Tenor")
-                           : code == 401 || code == 403 ? T("Giphy не принял ключ, проверь его в настройках", "Giphy rejected the key, check it in Settings", "Giphy не прийняв ключ, перевір його в налаштуваннях")
-                           : code == 429 ? T("Giphy: слишком много запросов, попробуй позже", "Giphy: too many requests, try later", "Giphy: забагато запитів, спробуй пізніше") : T("Поиск не удался: нет связи с Giphy", "Search failed: no connection to Giphy", "Пошук не вдався: немає зв’язку з Giphy"));
-            found = giphy ? parseGiphy(r->readAll()) : parseTenor(r->readAll());
+            QString problem = trouble;
+            if (r->error() && problem.isEmpty()) // the error text would show the address with the key in it
+                problem = from == GiphyApi && (code == 401 || code == 403) ? T("Giphy не принял ключ, проверь его в настройках", "Giphy rejected the key, check it in Settings", "Giphy не прийняв ключ, перевір його в налаштуваннях")
+                        : T("Поиск не удался: нет связи", "Search failed: no connection", "Пошук не вдався: немає зв’язку");
+            const QByteArray answer = r->error() ? QByteArray() : r->readAll();
+            const QList<Card> cards = from == GiphyApi ? parseGiphy(answer) : from == Tenor ? parseTenor(answer) : parseGiphySite(answer);
+            if (cards.isEmpty()) return ask(words, from + 1, mine, problem);
+            found = cards;
             foundFor = words;
+            foundAt = from;
             for (const Card &c : found) loadThumb(c.thumb);
             if (view == "search") fillCards();
-            say(found.isEmpty() ? T("Ничего не нашлось", "Nothing found", "Нічого не знайшлося") : QString());
+            say(from == GiphyApi || trouble.contains("Giphy") ? trouble : QString()); // a refused key is worth knowing
         });
     }
     QUrl giphySearch(const QString &words) const {
@@ -1169,13 +1221,15 @@ private:
         url.setQuery(q);
         return url;
     }
+    static QString slug(const QString &words) { // as both sites have it in their addresses
+        static const QRegularExpression other("[^\\p{L}\\p{N}]+", QRegularExpression::UseUnicodePropertiesOption);
+        return QUrl::toPercentEncoding(words.toLower().split(other, Qt::SkipEmptyParts).join('-'));
+    }
     // Tenor has no API for new programs, but its public search page needs no key.
     static QUrl tenorSearch(const QString &words, bool transparent) {
         if (words.isEmpty()) return QUrl(transparent ? "https://tenor.com/search/trending-gifs?format=stickers" : "https://tenor.com/");
-        static const QRegularExpression other("[^\\p{L}\\p{N}]+", QRegularExpression::UseUnicodePropertiesOption);
-        const QString slug = words.toLower().split(other, Qt::SkipEmptyParts).join('-');
-        if (slug.isEmpty()) return {};
-        return QUrl("https://tenor.com/search/" + QUrl::toPercentEncoding(slug) + "-gifs" + (transparent ? "?format=stickers" : ""));
+        const QString name = slug(words);
+        return name.isEmpty() ? QUrl() : QUrl("https://tenor.com/search/" + name + "-gifs" + (transparent ? "?format=stickers" : ""));
     }
     // shortcut: reads the page's markup, so a redesign of tenor.com stops it; then use an API with a key.
     static QList<Card> parseTenor(const QByteArray &page) {
@@ -1193,6 +1247,29 @@ private:
                           "gif", {}, {}, false, 0, base + "AAAAN" + name + ".png"};
         }
         return cards;
+    }
+    static QUrl giphySite(const QString &words, bool transparent) {
+        if (words.isEmpty()) return QUrl(transparent ? "https://giphy.com/trending-stickers" : "https://giphy.com/trending-gifs");
+        const QString name = slug(words);
+        return name.isEmpty() ? QUrl() : QUrl("https://giphy.com/search/" + name + (transparent ? "-stickers" : ""));
+    }
+    // shortcut: reads giphy.com's own markup, like parseTenor. The page carries the list as JSON inside a JavaScript string.
+    static QList<Card> parseGiphySite(const QByteArray &page) {
+        const QByteArray mark = R"(\"initialGifs\":)";
+        qsizetype from = page.indexOf(mark), end = from;
+        if (from < 0) return {};
+        from += mark.size();
+        for (end = from; end < page.size() && page[end] != '"'; ++end) if (page[end] == '\\') ++end; // to the end of the string
+        const QByteArray text = QJsonDocument::fromJson("[\"" + page.mid(from, end - from) + "\"]")[0].toString().toUtf8();
+        int depth = 0;
+        bool quoted = false;
+        for (qsizetype i = 0; i < text.size(); ++i) { // to the end of the list
+            if (text[i] == '\\') ++i;
+            else if (text[i] == '"') quoted = !quoted;
+            else if (!quoted && (text[i] == '[' || text[i] == '{')) ++depth;
+            else if (!quoted && (text[i] == ']' || text[i] == '}') && --depth == 0) return parseGiphy("{\"data\":" + text.left(i + 1) + "}");
+        }
+        return {};
     }
     static QList<Card> parseGiphy(const QByteArray &json) {
         QList<Card> cards;
@@ -1224,7 +1301,7 @@ private:
     // ---- playing ----
 
     Look look(bool soundOnly) const {
-        return {soundOnly, sizes->checkedId(), randomSpot->isChecked() ? QPointF(-1, -1) : place(), target};
+        return {soundOnly, sizes->checkedId(), randomSpot->isChecked() ? QPointF(-1, -1) : place(), target, effectBox->currentIndex()};
     }
     void submit(bool soundOnly) {
         const QString text = input->text().trimmed();
@@ -1317,6 +1394,7 @@ private:
                 client.ready(oldest, false);
                 removeGif(oldest);
             }
+            if (p.mine && seriesNext < 0) seriesNext = p.id;
             Item &item = items[p.id];
             item.play = p;
             item.play.bytes.clear();
@@ -1359,6 +1437,7 @@ private:
         if (!m.error.isEmpty()) {
             items.remove(id);
             client.ready(id, false);
+            seriesGone(id);
             return say(T("Не вышло: ", "Failed: ", "Не вийшло: ") + m.error);
         }
         Item &item = items[id];
@@ -1381,6 +1460,7 @@ private:
             items.remove(id);
             coverGifs();
             client.ready(id, false); // a broken file never loads; the server ignores a second answer
+            seriesGone(id);
         });
         if (const QString url = item.card.url; !url.isEmpty() && item.card.kind != "sound")
             o->onPreview = [this, url](const QImage &img) { // after the current frame: this may redraw the window
@@ -1399,6 +1479,69 @@ private:
             if (items[id].at >= 0) schedule(id);
         };
         o->load();
+    }
+
+    // ---- a series: several cards one after another ----
+
+    int inSeries(const Card &c) const {
+        for (int i = 0; i < series.size(); ++i) if (series[i].url == c.url) return i;
+        return -1;
+    }
+    void toggleInSeries(const Card &c) {
+        if (seriesAt >= 0) return say(T("Серия ещё идёт", "The series is still playing", "Серія ще триває"));
+        if (const int i = inSeries(c); i >= 0) series.removeAt(i);
+        else series << c;
+        showSeries();
+    }
+    void showSeries() {
+        const bool plays = seriesAt >= 0;
+        seriesButton->setVisible(!series.isEmpty());
+        seriesClear->setVisible(!series.isEmpty() && !plays);
+        seriesButton->setText(plays ? QString(T("■ Стоп  %1 из %2", "■ Stop  %1 of %2", "■ Стоп  %1 з %2")).arg(seriesAt).arg(series.size())
+                                    : QString(T("▶ Серия: %1", "▶ Series: %1", "▶ Серія: %1")).arg(series.size()));
+        if (!plays && pages->currentIndex() == CardsPage) fillCards(); // the numbers on the cards
+    }
+    void startSeries() {
+        if (!people) return void(maySend()); // says why
+        seriesAt = 0;
+        nextInSeries();
+    }
+    // Sends the card at seriesAt. The one before it stays until this one appears.
+    void nextInSeries() {
+        if (seriesAt < 0) return;
+        if (seriesAt >= series.size()) return endSeries(true);
+        const qint64 wait = sinceSent.isValid() ? Server::MinPlayGapMs + 100 - sinceSent.elapsed() : 0;
+        if (wait > 0) return seriesTimer.start(int(wait));
+        const Card c = series[seriesAt];
+        if (seriesNext > 0 && items.contains(seriesNext)) removeGif(std::exchange(seriesNext, 0)); // took too long
+        ++seriesAt;
+        showSeries();
+        seriesNext = -1; // sent, its number is not known yet
+        sinceSent.invalidate();
+        playCard(c);
+        if (!sinceSent.isValid()) seriesNext = 0; // could not be sent, for example the file is gone
+        seriesTimer.start(seriesNext ? SeriesPatienceMs : 0);
+    }
+    void seriesStarted(int id) {
+        seriesNext = 0;
+        const int before = std::exchange(seriesNow, id);
+        if (before) removeGif(before);
+        if (items.contains(id) && items[id].overlay && items[id].overlay->endless()) seriesTimer.start(SeriesGifMs);
+        else seriesTimer.stop(); // a video or a sound goes on to its end
+    }
+    // It has ended, was taken away or could not be loaded.
+    void seriesGone(int id) {
+        if (seriesAt < 0 || (id != seriesNow && id != seriesNext)) return;
+        (id == seriesNow ? seriesNow : seriesNext) = 0;
+        if (!seriesNext) seriesTimer.start(0);
+    }
+    void endSeries(bool clear) {
+        if (seriesAt < 0) return;
+        seriesAt = -1;
+        seriesTimer.stop();
+        const int now = std::exchange(seriesNow, 0), next = std::exchange(seriesNext, 0);
+        if (clear) for (int id : {now, next}) if (items.contains(id)) removeGif(id);
+        showSeries();
     }
 
     // ---- moving what is on the screen ----
@@ -1460,7 +1603,9 @@ private:
         QPointer<Overlay> o = items[id].overlay;
         const qint64 at = items[id].at;
         QTimer::singleShot(int(std::max<qint64>(0, at - client.now())), Qt::PreciseTimer, this, [=, this] {
-            if (o) o->begin(client.now() - at);
+            if (!o) return;
+            o->begin(client.now() - at);
+            if (id == seriesNext) seriesStarted(id);
         });
     }
 
@@ -1648,13 +1793,15 @@ private:
     QPointer<QNetworkReply> previewLoad;
     std::unique_ptr<QMovie> movie;
     QPoint pressedAt;
-    QTimer typing, hovering, moveTimer;
+    QTimer typing, hovering, moveTimer, seriesTimer;
     QHash<int, QPointF> unsent;
+    QList<Card> series;
+    int seriesAt = -1, seriesNow = 0, seriesNext = 0; // the card to send next, -1: not playing; ids of what is shown and of what is on its way
     Grip grip;
     QElapsedTimer sinceSent;
-    int people = 0, searchId = 0, target = 0; // target: Person::id, 0 is everyone
+    int people = 0, searchId = 0, foundAt = Tenor, target = 0; // target: Person::id, 0 is everyone
     QString targetName;
-    QPushButton *more, *shareButton, *updateButton;
+    QPushButton *more, *shareButton, *updateButton, *seriesButton, *seriesClear;
     int watched = 0, watchers = 0; // whose screen I see; how many see mine
     ScreenSource source;
     bool filling = false;
@@ -1670,7 +1817,7 @@ private:
     QFrame *composer;
     QButtonGroup *kinds, *sizes;
     QCheckBox *stickers, *hostBox, *showOthers, *hearOthers, *shareBox;
-    QComboBox *themeBox, *languageBox, *friendBox;
+    QComboBox *themeBox, *languageBox, *friendBox, *effectBox;
     QListWidget *list = nullptr;
     QLabel *heading, *empty, *status, *volumeIcon, *dropHint, *peopleTitle, *friendHint;
     QSlider *volume;

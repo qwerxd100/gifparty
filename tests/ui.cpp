@@ -278,8 +278,70 @@ struct UiTest {
         CHECK(w.items.size() == MainWindow::MaxOnScreen && thirdGot == 5 && palStopped >= 1);
         w.clearScreen();
         CHECK(until([&] { return w.items.isEmpty() && palStopped >= 5; }));
+        until([] { return false; }, 1200);
+
+        // A series: one after another, the next takes the place of the one before, a broken file is passed over.
+        QList<int> cameIds, goneIds;
+        third.onPrepare = [&](const Play &p) { if (!p.mine) cameIds << p.id; third.ready(p.id); };
+        third.onStop = [&](int id) { goneIds << id; };
+        const QString red2 = tmp.filePath("red.png"), blue = tmp.filePath("blue.png");
+        CHECK(red.save(red2) && red.save(blue));
+        const auto fileCard = [](const QString &path) { return Card{QUrl::fromLocalFile(path).toString(), QFileInfo(path).fileName(), "gif"}; };
+        for (const QString &path : {gif, tmp.filePath("missing.gif"), red2}) w.toggleInSeries(fileCard(path));
+        w.toggleInSeries(fileCard(blue));
+        w.toggleInSeries(fileCard(blue)); // changed my mind
+        w.open("recent");
+        CHECK(w.series.size() == 3 && w.seriesButton->isVisible() && w.seriesButton->text().contains("3") && w.seriesClear->isVisible());
+        shot("series");
+        w.effectBox->setCurrentIndex(Effect::Hop);
+        CHECK(w.look(false).effect == Effect::Hop && w.effectBox->count() == Effect::Count);
+        w.effectBox->setCurrentIndex(0);
+        QElapsedTimer took;
+        took.start();
+        w.seriesButton->click();
+        CHECK(until([&] { return cameIds.size() == 1 && w.seriesNow == cameIds[0]; }) && !w.seriesClear->isVisible());
+        shot("series-plays");
+        CHECK(until([&] { return cameIds.size() == 2 && w.seriesNow == cameIds[1]; }, 8000) && took.elapsed() > MainWindow::SeriesGifMs);
+        CHECK(until([&] { return goneIds == cameIds; }, 8000) && until([&] { return w.items.isEmpty() && w.seriesAt < 0; }));
+        CHECK(cameIds.size() == 2 && w.series.size() == 3 && w.seriesButton->text().contains("▶"));
+        until([] { return false; }, 1200);
+        w.seriesButton->click(); // again, and Esc stops all of it
+        CHECK(until([&] { return w.seriesNow > 0; }));
+        w.clearScreen();
+        until([] { return false; }, 1500);
+        CHECK(w.items.isEmpty() && w.seriesAt < 0 && cameIds.size() == 3);
+        w.seriesClear->click();
+        CHECK(w.series.isEmpty() && !w.seriesButton->isVisible());
         third.close();
         CHECK(until([&] { return w.people == 1; }));
+
+        // Every effect draws something, and the mouse finds the GIF that flies around.
+        for (int e = 1; e < Effect::Count; ++e) {
+            Look l;
+            l.pos = {0.5, 0.5};
+            l.effect = e;
+            QFile picture(red2);
+            CHECK(picture.open(QIODevice::ReadOnly));
+            QPointer<Overlay> o = new Overlay(picture.readAll(), "image/png", l, 0, 0, w.screen());
+            int told = 0;
+            QRect first;
+            o->onPlaced = [&] { ++told; };
+            o->load();
+            until([] { return false; }, 20);
+            o->begin(0);
+            CHECK(o->isVisible());
+            first = o->where();
+            until([] { return false; }, 1000);
+            const QImage seen = o->grab().toImage();
+            CHECK(seen.pixelColor(seen.rect().center()).red() > 200);
+            CHECK((e == Effect::Bounce) == (o->where() != first && told > 3));
+            CHECK(o->ticker.isActive() == Effect::lasts(e));
+            if (e == Effect::Bounce) {
+                o->moveTo({0, 0}); // dragged there: goes on from there
+                CHECK(o->where().topLeft().manhattanLength() < 20);
+            }
+            delete o;
+        }
         w.settings.setValue("random", true);
         w.showPlace();
         w.open("recent");
@@ -302,6 +364,10 @@ struct UiTest {
         CHECK(w.found[1].url == "https://media.tenor.com/6pEstueWz_wAAAAi/side-eye.gif");
         CHECK(MainWindow::parseTenor("<html></html>").isEmpty());
         CHECK(MainWindow::tenorSearch("", false) == QUrl("https://tenor.com/")); // no words: what is popular
+        const auto site = MainWindow::parseGiphySite(R"(<script>self.__next_f.push([1,"5:{\"initialGifs\":[{\"title\":\"A ] \\\"cat\\\"\",\"tags\":[\"x\"],\"images\":{\"original\":{\"url\":\"https://media.giphy.com/o.gif\"},\"downsized\":{\"url\":\"https://media.giphy.com/d.gif\"},\"fixed_width_still\":{\"url\":\"https://media.giphy.com/s.gif\"}}}],\"more\":[1]}\n"])</script>)");
+        CHECK(site.size() == 1 && site[0].title == "A ] \"cat\"" && site[0].url.endsWith("d.gif") && site[0].thumb.endsWith("s.gif"));
+        CHECK(MainWindow::parseGiphySite("").isEmpty() && MainWindow::parseGiphySite("{\\\"initialGifs\\\":[{").isEmpty());
+        CHECK(MainWindow::giphySite("Funny cat!", true) == QUrl("https://giphy.com/search/funny-cat-stickers") && MainWindow::giphySite("!!!", false).isEmpty());
         w.found.clear();
         w.open("search");
         ++w.searchId; // no network in this test: drop the answer
@@ -335,6 +401,14 @@ struct UiTest {
             w.stickers->setChecked(true);
             CHECK(until([&] { return !w.found.isEmpty() && w.found[0].url.contains("AAAAi"); }, 15000));
             until([] { return false; }, 1200);
+            for (const char *words : {"", "кот", "funny cat"}) { // what happens when Tenor does not answer
+                w.found.clear();
+                w.ask(words, MainWindow::GiphySite, ++w.searchId);
+                CHECK(until([&] { return w.found.size() > 8 && w.found[0].url.contains("giphy.com"); }, 15000));
+                CHECK(w.heading->text().contains("GIPHY"));
+            }
+            until([] { return false; }, 1500);
+            shot("giphy");
             std::printf("live search OK\n");
         }
 

@@ -48,6 +48,17 @@ int main(int argc, char **argv) {
 
     CHECK(testLibrary() == 0);
 
+    // Entrances end with the GIF standing still in its place; the one that wanders starts from its place and stays on the screen.
+    const QRectF spot(700, 400, 400, 300);
+    for (int e = 0; e < Effect::Count; ++e) {
+        const auto p = Effect::pose(e, Effect::EntrySeconds, spot, {1920, 1080});
+        if (!Effect::lasts(e)) CHECK(p.shift.manhattanLength() < 0.01 && p.scale == 1 && p.angle == 0 && p.opacity == 1);
+        for (double s = 0; s < 5; s += 0.01) CHECK(Effect::pose(e, s, spot, {1920, 1080}).scale < 1.125); // the room Overlay leaves
+    }
+    for (int e : {Effect::Fly, Effect::Drop}) CHECK(!spot.translated(Effect::pose(e, 0, spot, {1920, 1080}).shift).intersects(QRectF(0, 0, 1920, 1080)));
+    CHECK((Effect::bounce({0.3, 1}, 0) - QPointF(0.3, 1)).manhattanLength() < 1e-9);
+    for (double s = 0; s < 60; s += 0.1) CHECK(QRectF(0, 0, 1, 1).contains(Effect::bounce({0.3, 1}, s)));
+
     Server server;
     CHECK(server.listen(0));
     const QUrl url(QString("ws://127.0.0.1:%1").arg(server.port()));
@@ -100,16 +111,19 @@ int main(int argc, char **argv) {
 
     // Only the sender moves a GIF or takes it away; its own screen already shows that.
     spin(300); // over the rate limit otherwise
+    int effect = 0;
     int id = 0, moved = 0, movedA = 0, stopped = 0;
     QPointF at;
     a.onPrepare = [&](const Play &p) { id = p.id; a.ready(p.id); };
-    b.onPrepare = [&](const Play &p) { b.ready(p.id); };
+    b.onPrepare = [&](const Play &p) { effect = p.look.effect; b.ready(p.id); };
     a.onMove = [&](int, QPointF) { ++movedA; };
     b.onMove = [&](int i, QPointF p) { if (i == id) { ++moved; at = p; } };
     b.onStop = [&](int i) { if (i == id) ++stopped; };
-    a.play(QUrl("https://example.com/m.gif"), "m", {});
+    Look shakes;
+    shakes.effect = Effect::Shake;
+    a.play(QUrl("https://example.com/m.gif"), "m", shakes);
     spin(600);
-    CHECK(id);
+    CHECK(id && effect == Effect::Shake);
     b.move(id, {0.1, 0.1});
     b.stop(id);
     a.move(id, {0.25, 7});
@@ -133,6 +147,12 @@ int main(int argc, char **argv) {
     }
     spin(300);
     CHECK(stopped == 2);
+
+    // An effect from a newer or a broken program stays within what is known here.
+    shakes.effect = 1000;
+    a.play(QUrl("https://example.com/n.gif"), "n", shakes);
+    spin(1200);
+    CHECK(effect == Effect::Count - 1);
 
     // A GIF for one friend reaches only that friend.
     Client c3;

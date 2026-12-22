@@ -1,12 +1,15 @@
 #pragma once
+#include "effects.h"
 #include "lang.h"
 #include "theme.h"
 #include <QImage>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QListView>
 #include <QMouseEvent>
 #include <QPainterPath>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QWidget>
 #include <functional>
 
@@ -18,11 +21,22 @@ public:
     std::function<void(QPointF)> onPick; // 0…1 of the free room, as in Look::pos
 
     ScreenPicker() {
+        ticker.setInterval(16);
+        connect(&ticker, &QTimer::timeout, this, [this] {
+            if (played.elapsed() > 2500) ticker.stop();
+            update();
+        });
         setFixedHeight(136);
         setFocusPolicy(Qt::StrongFocus);
         setCursor(Qt::OpenHandCursor);
         setAccessibleName(T("Место на экране, двигается стрелками", "Position on screen, moved with the arrow keys", "Місце на екрані, рухається стрілками"));
         setToolTip(T("Перетащи туда, где у друзей появится GIF", "Drag to where the GIF appears on your friends’ screens", "Перетягни туди, де в друзів з’явиться GIF"));
+    }
+    // Shows once what the GIF will do on the friends' screens.
+    void play(int newEffect) {
+        effect = newEffect;
+        played.start();
+        ticker.start();
     }
     void showScreen(QSize newScreen) {
         if (newScreen.isEmpty() || QSizeF(newScreen) != shape) picture = {};
@@ -58,14 +72,23 @@ protected:
             p.drawImage(s, picture);
             p.restore();
         }
-        if (random) {
+        if (random && !ticker.isActive()) {
             QColor ghost(t.accent);
             ghost.setAlpha(190);
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(ghost, 1.5, Qt::DashLine));
             for (QPointF at : {QPointF(0.05, 0.1), QPointF(0.95, 0.45), QPointF(0.2, 0.95)}) p.drawRoundedRect(block(at).adjusted(1, 1, -1, -1), 3, 3);
         } else {
-            const QRectF b = block(pos);
+            const double now = played.isValid() ? played.elapsed() / 1000.0 : 0;
+            const bool plays = ticker.isActive();
+            const QPointF from = random ? QPointF(0.5, 0.5) : pos;
+            const QRectF b = block(plays && effect == Effect::Bounce ? Effect::bounce(from, now) : from);
+            if (plays) {
+                const Effect::Pose pose = Effect::pose(effect, now, b.translated(-s.topLeft()), s.size());
+                p.setClipRect(s);
+                p.translate(pose.shift);
+                Effect::draw(p, pose, b.center());
+            }
             p.setPen(Qt::NoPen);
             p.setBrush(QColor(t.accent));
             p.drawRoundedRect(b, 4, 4);
@@ -113,14 +136,16 @@ private:
     }
     QPointF pos{0.5, 0.5}, grab;
     bool random = true;
-    int size = 1;
+    int size = 1, effect = 0;
+    QTimer ticker;
+    QElapsedTimer played;
     Theme t = theme({});
 };
 
 // Draws a card: the picture fills it, the name lies over its lower edge, the star is in the corner.
 class CardPainter : public QStyledItemDelegate {
 public:
-    enum Role { Row = Qt::UserRole, Picture, Kind, Fav, Hotkey, NameAlways };
+    enum Role { Row = Qt::UserRole, Picture, Kind, Fav, Hotkey, NameAlways, Turn };
     Theme t = theme({});
     QSize cell{200, 140};
     QPersistentModelIndex moving; // the card that plays under the mouse
@@ -128,6 +153,7 @@ public:
 
     using QStyledItemDelegate::QStyledItemDelegate;
     static QRect star(const QRect &cell) { return {cell.right() - 38, cell.top() + 8, 30, 30}; }
+    static QRect plus(const QRect &cell) { return star(cell).translated(-36, 0); } // adds to the series
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return cell; }
 
@@ -174,6 +200,16 @@ public:
             const QRect r = star(o.rect);
             disc(r);
             p->drawPixmap(r.topLeft() + QPoint(6, 6), drawIcon("fav", fav ? "#ffd34d" : "#ffffff", 18, fav));
+        }
+        if (const int turn = i.data(Turn).toInt()) { // its number in the series
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(t.accent));
+            p->drawEllipse(plus(o.rect));
+            p->setPen(QColor(t.onAccent));
+            p->drawText(plus(o.rect), Qt::AlignCenter, QString::number(turn));
+        } else if (hover) {
+            disc(plus(o.rect));
+            p->drawPixmap(plus(o.rect).topLeft() + QPoint(6, 6), drawIcon("plus", "#ffffff", 18));
         }
         if (!hotkey.isEmpty()) {
             const QRectF r(box.left() + 8, box.top() + 7, p->fontMetrics().horizontalAdvance(hotkey) + 18, 24);

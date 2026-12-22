@@ -2,6 +2,7 @@
 #include "net.h"
 #include <QAudioOutput>
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QMediaPlayer>
 #include <QMouseEvent>
@@ -93,6 +94,8 @@ private:
 // One playing GIF, video or sound. Clicks pass through it. Deletes itself when done.
 // shortcut: video frames are converted on the CPU, switch to QVideoWidget if large videos stutter.
 class Overlay : public QWidget {
+    friend struct UiTest;
+
 public:
     std::function<void(const QImage &)> onPreview; // first picture, for the library card
     std::function<void()> onPlaced; // it appeared or moved
@@ -104,6 +107,9 @@ public:
           look(look), gifMs(gifMs), scr(scr) {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
+        ticker.setInterval(16);
+        ticker.setTimerType(Qt::PreciseTimer);
+        connect(&ticker, &QTimer::timeout, this, [this] { step(); });
         buf.setData(bytes);
         buf.open(QIODevice::ReadOnly);
         if (mime.startsWith("image/")) {
@@ -136,6 +142,7 @@ public:
     QScreen *onScreen() const { return scr; }
     void moveTo(QPointF pos) {
         look.pos = pos;
+        if (look.effect == Effect::Bounce) shown.restart(); // flies on from here
         if (isVisible()) place();
         update(); // Wayland applies the move with the next picture
     }
@@ -160,6 +167,7 @@ public:
             // A short clip without sound is a GIF in all but name.
             if (!player->hasAudio() && player->duration() > 0 && player->duration() < (gifMs ? gifMs : 60000)) {
                 player->setLoops(QMediaPlayer::Infinite);
+                looped = true;
                 if (gifMs) QTimer::singleShot(gifMs, this, [this] { finish(); });
             }
             if (lateMs > 100 && lateMs < player->duration()) player->setPosition(lateMs);
@@ -167,6 +175,7 @@ public:
             setFrame(frame);
         }
     }
+    bool endless() const { return movie || looped; } // does not end by itself
     void setVolume(float v) { if (audio) audio->setVolume(v); }
     void finish() { hide(); deleteLater(); }
 
@@ -174,7 +183,9 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
-        p.drawImage(rect(), frame);
+        const QRectF still(QPointF(margin), at.size());
+        Effect::draw(p, pose, still.center());
+        p.drawImage(still, frame);
     }
 
 private:
@@ -184,26 +195,49 @@ private:
         frame = img;
         if (auto f = std::exchange(onPreview, {})) f(img);
         if (!begun || look.soundOnly) return;
-        if (!isVisible()) place();
+        if (!isVisible()) {
+            shown.start();
+            if (look.effect) ticker.start();
+            place();
+        }
         update();
     }
-    void place() {
+    // The next picture of an effect.
+    void step() {
+        if (!isVisible()) return ticker.stop();
+        const bool wander = look.effect == Effect::Bounce;
+        place(wander && ++steps % 8 == 0); // the mouse needs its place only now and then
+        update();
+        if (!Effect::lasts(look.effect) && shown.elapsed() > Effect::EntrySeconds * 1000) ticker.stop();
+    }
+    void place(bool tell = true) {
         if (!scr) scr = QGuiApplication::primaryScreen();
         if (!scr) return;
         const QRect area = scr->geometry();
         const QSize size = frame.size().scaled(area.size() / (look.size == 0 ? 5 : look.size == 1 ? 3 : 2), Qt::KeepAspectRatio).expandedTo({1, 1});
-        at = QRect(QPoint(int(look.pos.x() * (area.width() - size.width())), int(look.pos.y() * (area.height() - size.height()))), size);
-        showOnTop(this, scr, at);
-        if (onPlaced) onPlaced();
+        const double s = shown.elapsed() / 1000.0;
+        const QPointF pos = look.effect == Effect::Bounce ? Effect::bounce(look.pos, s) : look.pos;
+        at = QRect(QPoint(int(pos.x() * (area.width() - size.width())), int(pos.y() * (area.height() - size.height()))), size);
+        pose = Effect::pose(look.effect, s, at, area.size());
+        const bool turns = look.effect == Effect::Spin || look.effect == Effect::Swing, grows = look.effect == Effect::Pop || look.effect == Effect::Pulse;
+        const int around = turns ? int(std::hypot(size.width(), size.height())) : 0;
+        margin = turns ? QPoint((around - size.width()) / 2 + 1, (around - size.height()) / 2 + 1) : grows ? QPoint(size.width() / 8 + 1, size.height() / 8 + 1) : QPoint();
+        showOnTop(this, scr, at.adjusted(-margin.x(), -margin.y(), margin.x(), margin.y()).translated(pose.shift.toPoint()));
+        if (tell && onPlaced) onPlaced();
     }
 
     Look look;
     int gifMs; // 0: until it is taken away
-    QRect at;
+    QRect at; // where it stands; an effect may draw it elsewhere
     QPointer<QScreen> scr; // the monitor may be unplugged before the start
     QBuffer buf;
     QImage frame;
-    bool begun = false;
+    bool begun = false, looped = false;
+    Effect::Pose pose;
+    QPoint margin; // room around the GIF for turning and growing
+    QTimer ticker;
+    QElapsedTimer shown;
+    int steps = 0;
     QMovie *movie = nullptr;
     QMediaPlayer *player = nullptr;
     QAudioOutput *audio = nullptr;

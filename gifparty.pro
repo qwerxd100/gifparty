@@ -1,10 +1,10 @@
 QT += widgets network websockets multimedia svg
-VERSION = 1.5.0
+VERSION = 1.6.0
 DEFINES += GIFPARTY_VERSION=\\\"$$VERSION\\\"
 CONFIG += c++20
 TARGET = gifparty
 SOURCES = main.cpp
-HEADERS = fetch.h hotkeys.h lang.h library.h net.h overlay.h screen.h server.h theme.h update.h widgets.h window.h
+HEADERS = effects.h fetch.h hotkeys.h lang.h library.h net.h overlay.h screen.h server.h theme.h update.h widgets.h window.h
 RESOURCES = gifparty.qrc
 
 linux {

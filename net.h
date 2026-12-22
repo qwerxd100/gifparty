@@ -1,4 +1,5 @@
 #pragma once
+#include "effects.h"
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
@@ -26,6 +27,7 @@ struct Look {
     int size = 1;           // 0 small, 1 medium, 2 large
     QPointF pos{-1, -1};    // 0..1 across the free space; negative: random, the same for everyone
     int to = 0;             // Person::id; 0: everyone in the channel
+    int effect = 0;         // Effect::Id
 };
 struct Person {
     int id = 0;             // given by the server
@@ -175,7 +177,7 @@ private:
             return d < 0 ? QRandomGenerator::global()->generateDouble() : std::min(d, 1.0);
         };
         QJsonObject out{{"t", "prepare"}, {"id", id}, {"name", m["name"].toString().left(100)},
-                        {"sound", m["sound"].toBool()}, {"size", std::clamp(m["size"].toInt(1), 0, 2)},
+                        {"sound", m["sound"].toBool()}, {"size", std::clamp(m["size"].toInt(1), 0, 2)}, {"effect", std::clamp(m["effect"].toInt(), 0, Effect::Count - 1)},
                         {"x", place(m["x"])}, {"y", place(m["y"])}};
         if (file.isEmpty()) out["url"] = m["url"];
         auto to = members(p.channel);
@@ -363,7 +365,7 @@ private:
 
     void send(const QJsonObject &o) { ws.sendTextMessage(pack(o)); }
     static QJsonObject describe(const QString &name, const Look &l) {
-        return {{"name", name.left(100)}, {"sound", l.soundOnly}, {"size", l.size}, {"x", l.pos.x()}, {"y", l.pos.y()}, {"to", l.to}};
+        return {{"name", name.left(100)}, {"sound", l.soundOnly}, {"size", l.size}, {"x", l.pos.x()}, {"y", l.pos.y()}, {"to", l.to}, {"effect", l.effect}};
     }
     void ping() { send({{"t", "ping"}, {"c", now()}}); }
     void handle(const QJsonObject &m, const QByteArray &file) {
@@ -385,7 +387,7 @@ private:
         } else if (t == "prepare") {
             const auto unit = [&](const char *k) { return std::clamp(m[k].toDouble(), 0.0, 1.0); };
             if (onPrepare) onPrepare({m["id"].toInt(), QUrl(m["url"].toString()), m["name"].toString().left(100), m["mine"].toBool(),
-                                      {m["sound"].toBool(), std::clamp(m["size"].toInt(1), 0, 2), {unit("x"), unit("y")}}, file});
+                                      {m["sound"].toBool(), std::clamp(m["size"].toInt(1), 0, 2), {unit("x"), unit("y")}, 0, std::clamp(m["effect"].toInt(), 0, Effect::Count - 1)}, file});
         } else if (t == "watched") {
             if (onWatched) onWatched(m["n"].toInt());
         } else if (t == "screen") {

@@ -71,3 +71,7 @@ git clone https://github.com/qwerxd100/gifparty && cd gifparty && makepkg -si
     (cd build/ui && qmake6 ../../tests/ui.pro && make && QT_QPA_PLATFORM=offscreen ./uitest)
 
 Как всё устроено и что проверено: [NOTES.md](NOTES.md).
+
+## Лицензия
+
+[MIT](LICENSE)

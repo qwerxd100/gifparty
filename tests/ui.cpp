@@ -103,7 +103,11 @@ struct UiTest {
         CHECK(MainWindow::toUrl("http://a.com/x.gif") == QUrl("https://a.com/x.gif"));
         CHECK(MainWindow::toUrl(" tenor.com/view/1 ") == QUrl("https://tenor.com/view/1"));
 
-        CHECK(Fetcher::playableMime(QByteArray("\0\0\0\x20" "ftypavc1\0\0\0\0", 16) + QByteArray(100, '\0')) == "video/mp4");
+        for (const auto &[brand, mime] : {std::pair{"avc1", "video/mp4"}, {"qt  ", "video/mp4"}, {"M4A ", "audio/mp4"}, {"heic", ""}}) {
+            const QString got = Fetcher::playableMime(QByteArray(4, '\0') + "ftyp" + brand + QByteArray(100, '\0'));
+            if (got != mime) std::printf("%s is taken for %s\n", brand, qPrintable(got));
+            CHECK(got == mime);
+        }
 
         // What a page is about.
         const QUrl page("https://site.com/p");

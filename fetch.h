@@ -28,9 +28,13 @@ public:
             "image/gif", "image/webp", "image/png", "image/jpeg", "video/mp4", "video/webm", "video/quicktime",
             "audio/mpeg", "audio/ogg", "audio/x-vorbis+ogg", "audio/x-opus+ogg", "audio/x-wav", "audio/vnd.wave",
             "audio/wav", "audio/mp4", "audio/flac"};
+        if (data.mid(4, 4) == "ftyp") { // the MP4 family: every system's database names it in its own way
+            static const QSet<QByteArray> pictures{"avif", "avis", "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"};
+            const QByteArray brand = data.mid(8, 4);
+            return pictures.contains(brand) ? QString() : brand == "M4A " || brand == "M4B " ? "audio/mp4" : "video/mp4";
+        }
         const QString mime = QMimeDatabase().mimeTypeForData(data).name();
-        if (ok.contains(mime)) return mime;
-        return data.mid(4, 4) == "ftyp" && !mime.startsWith("image/") ? "video/mp4" : QString(); // avc1, dash and other names the database lacks
+        return ok.contains(mime) ? mime : QString();
     }
 
     void get(const QUrl &url, bool soundOnly, Done done) {

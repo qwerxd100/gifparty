@@ -18,12 +18,13 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           mkdir -p build/app build/net build/ui
-          (cd build/app && qmake6 ../../gifparty.pro && make -j4)
+          (cd build/app && qmake6 ../../gifparty.pro PREFIX=/usr && make -j4)
           (cd build/net && qmake6 ../../tests/test.pro && make && ./nettest)
           (cd build/ui && qmake6 ../../tests/ui.pro && make && ./uitest)
           ./tests/update.sh build/app/gifparty
           make -C build/app INSTALL_ROOT="$PWD/pkg" install
           tar -czf gifparty-linux-x86_64.tar.gz -C pkg usr
+          tar -tzf gifparty-linux-x86_64.tar.gz usr/bin/gifparty # where the updater looks for it
       - name: Install the way README says
         run: |
           useradd -m builder && cp -r . /home/builder/gifparty && chown -R builder /home/builder/gifparty

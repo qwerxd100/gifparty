@@ -26,7 +26,7 @@ inline void showOnTop(QWidget *win, QScreen *scr, const QRect &at) {
     win->setScreen(scr);
     win->setGeometry(at.translated(scr->geometry().topLeft()));
 #ifdef HAVE_LAYER_SHELL
-    if (QGuiApplication::platformName() .startsWith("wayland")) { // Wayland ignores "stay on top" and positions
+    if (QGuiApplication::platformName().startsWith("wayland")) { // Wayland ignores "stay on top" and positions
         using LayerShellQt::Window;
         win->winId();
         auto *w = Window::get(win->windowHandle());
@@ -101,6 +101,7 @@ public:
     QString tag; // the sender's name, written on it
     std::function<void()> onPlaced; // it appeared or moved
     std::function<void()> onLoaded; // called once, when begin() can start without delay
+    static constexpr int MaxMovingPixels = 4'000'000; // 8000x8000 fits in 2 MB and takes half a second a frame, in the window's thread
 
     Overlay(const QByteArray &bytes, const QString &mime, const Look &look, float volume, int gifMs, QScreen *scr)
         : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
@@ -160,7 +161,7 @@ public:
     void begin(qint64 lateMs) {
         begun = true;
         if (movie) {
-            movie->start();
+            if (qint64(frame.width()) * frame.height() <= MaxMovingPixels) movie->start(); // a larger one stands still
             setFrame(frame); // a still picture sends no further frames
             if (movie->state() == QMovie::NotRunning && frame.isNull()) return finish();
         } else {

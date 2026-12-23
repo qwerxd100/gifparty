@@ -1803,6 +1803,7 @@ private:
     bool joined() const { return !settings.value("channel").toString().isEmpty(); }
     void leaveChannel() {
         clearScreen();
+        pending.clear(); // it was meant for this channel
         client.close();
         channelEdit->clear();
         shareScreen(false);
@@ -1836,8 +1837,8 @@ private:
         refresh();
     }
     void host(bool on) {
-        settings.setValue("host", on);
         if (!on) {
+            settings.setValue("host", false);
             server.reset();
             if (joined() && localServer()) leaveChannel(); // that channel lived here
             serverEdit->setText(home());
@@ -1847,9 +1848,11 @@ private:
         if (!server->listen(Server::DefaultPort)) {
             say(T("Сервер не запустился: ", "The server did not start: ", "Сервер не запустився: ") + server->error());
             server.reset();
+            const QSignalBlocker quiet(hostBox); // switching it off by hand also leaves the channel
             hostBox->setChecked(false);
             return;
         }
+        settings.setValue("host", true);
         serverEdit->setText(QString("ws://localhost:%1").arg(Server::DefaultPort));
         say(T("Сервер работает на этом компьютере", "The server is running on this computer", "Сервер працює на цьому комп’ютері"));
     }

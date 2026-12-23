@@ -87,7 +87,7 @@ public:
         clock.start();
         QObject::connect(&reaper, &QTimer::timeout, &ws, [this] {
             for (auto *s : peers.keys())
-                if (clock.elapsed() - peers[s].lastSeen > SilentMs || s->bytesToWrite() > 4 * MaxFileBytes) s->abort(); // gone, or never reads
+                if (peers.contains(s) && (clock.elapsed() - peers[s].lastSeen > SilentMs || s->bytesToWrite() > 4 * MaxFileBytes)) s->abort(); // gone, or never reads
         });
         reaper.start(2000);
         QObject::connect(&ws, &QWebSocketServer::newConnection, &ws, [this] {

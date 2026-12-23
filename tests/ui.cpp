@@ -48,6 +48,20 @@ struct UiTest {
         w.createChannel(); // no server yet: says so instead of failing
         CHECK(!w.joined() && w.status->text().contains("Нужен сервер"));
 
+        {
+            Server other; // someone holds the port: the channel must not be forgotten because of that
+            CHECK(other.listen(Server::DefaultPort));
+            w.settings.setValue("server", "ws://localhost:28765");
+            w.settings.setValue("channel", "kept");
+            w.hostBox->setChecked(true);
+            CHECK(!w.server && !w.hostBox->isChecked() && w.settings.value("channel") == "kept");
+            w.pending = "https://a.com/x.gif";
+            w.leaveChannel();
+            CHECK(w.pending.isEmpty()); // or it would play in the next channel
+            w.settings.remove("server");
+            w.settings.remove("home");
+            w.serverEdit->clear();
+        }
         w.hostBox->setChecked(true);
         CHECK(w.server);
         w.createChannel(); // one click: a new code, connected, the invite is in the clipboard
@@ -109,8 +123,36 @@ struct UiTest {
             CHECK(got == mime);
         }
 
+        if (Fetcher::ytDlpPath().isEmpty()) { // says at once what is missing, so nobody waits
+            QString error;
+            w.fetcher.get(QUrl("https://youtu.be/x"), false, [&](const Fetcher::Media &m) { error = m.error; });
+            CHECK(error.contains("yt-dlp"));
+        }
+
         // What a page is about.
         const QUrl page("https://site.com/p");
+        for (const char side : {'\x01', '\x10'}) { // 256 and 4096 pixels: a huge GIF is shown, but does not move
+            QByteArray two = QByteArray::fromBase64("R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==");
+            two = two.chopped(1) + two.mid(19);
+            two[6] = two[8] = 0;
+            two[7] = two[9] = side;
+            QPointer<Overlay> o = new Overlay(two, "image/gif", {}, 0, 0, w.screen());
+            bool ready = false;
+            o->onLoaded = [&] { ready = true; };
+            o->load();
+            CHECK(until([&] { return ready; }));
+            o->begin(0);
+            CHECK(o->isVisible() && (o->movie->state() == QMovie::Running) == (side == 1));
+            delete o;
+        }
+        {
+            QElapsedTimer t; // a page made to be slow to search must not freeze everyone who gets the link
+            t.start();
+            Fetcher::mediaFromPage("\"//a.gif?" + QByteArray(".gif?").repeated(20000), page);
+            Fetcher::mediaFromPage(QByteArray("<meta name").repeated(100000) + ">" + QByteArray("<meta ").repeated(100000), page);
+            Fetcher::mediaFromPage("<meta name" + QByteArray(1000000, ' ') + ">", page);
+            CHECK(t.elapsed() < 500);
+        }
         const auto pick = [&](const char *html) { return Fetcher::mediaFromPage(html, page).toString(); };
         CHECK(pick(R"(<meta class="x" property="og:image" content="https://m.tenor.com/a.gif"><meta property="og:video" content="https://m.tenor.com/a.mp4">)") == "https://m.tenor.com/a.gif");
         CHECK(pick(R"(<meta property="og:image" content="https://m/a.webp"/><meta property="og:image" content="https://m/a.gif?x=1&amp;y=2"/>)") == "https://m/a.gif?x=1&y=2");

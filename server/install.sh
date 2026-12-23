@@ -11,7 +11,8 @@ cd "$(dirname "$0")/.."
 for p in 80 "$port"; do
     if sudo ss -ltnpH "sport = :$p" | grep -v caddy | grep -q .; then echo "port $p is taken by another program"; exit 1; fi
 done
-if [ -f /etc/caddy/Caddyfile ] && ! grep -qE 'gifparty|/usr/share/caddy' /etc/caddy/Caddyfile; then
+conf=/etc/caddy/Caddyfile # rewritten below: only when it is ours or Caddy's sample, with no other site in it
+if [ -f $conf ] && { ! grep -qE 'gifparty|/usr/share/caddy' $conf || [ "$(grep -cE '^[^#[:space:]].*\{' $conf)" -gt 1 ]; }; then
     echo "/etc/caddy/Caddyfile is already in use; add the site by hand"; exit 1
 fi
 

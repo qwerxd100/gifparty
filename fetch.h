@@ -52,11 +52,11 @@ public:
     // Finds the GIF or video a page is about. A moving GIF wins over the same thing as MP4: it loops and
     // can be transparent. A still preview picture is the last resort.
     static QUrl mediaFromPage(const QByteArray &page, const QUrl &base) {
-        const QString html = QString::fromUtf8(page);
-        static const QRegularExpression meta("<meta\\s[^>]*>", QRegularExpression::CaseInsensitiveOption);
+        const QString html = QString::fromUtf8(page.left(4 * 1024 * 1024)); // friends' links lead here: each search below takes time in proportion to the length
+        static const QRegularExpression meta("<meta\\s[^<>]*+>", QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression name(R"((?:property|name)\s*=\s*["']([^"']+))", QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression content(R"(content\s*=\s*["']([^"']+))", QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression inBody(R"re(["']((?:https?:)?//[^"'\s<>]+\.(?:gif|mp4|webm)(?:\?[^"'\s<>]*)?)["'])re", QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression inBody(R"re(["']((?:https?:)?//[^"'\s<>?]++(?<=\.gif|\.mp4|\.webm)(?:\?[^"'\s<>]*+)?)["'])re", QRegularExpression::CaseInsensitiveOption);
         QUrl gif, video, picture, twitterGif;
         const auto address = [&](QString text) {
             QUrl u = base.resolved(QUrl(text.replace("&amp;", "&")));

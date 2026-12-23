@@ -1,6 +1,7 @@
 #pragma once
 #include "lang.h"
 #include "net.h"
+#include "signature.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -11,6 +12,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -53,6 +55,15 @@ public:
                 if (a["name"].toString() != fileName()) continue;
                 file = QUrl(a["browser_download_url"].toString());
                 digest = a["digest"].toString();
+            }
+            // The author signs each file, so a stolen GitHub account is not enough to send everyone a program.
+            const QString signature = QRegularExpression("<!-- " + QRegularExpression::escape(fileName()) + " ([\\w+/=]+) -->").match(o["body"].toString()).captured(1);
+            static const QByteArray key = QByteArray::fromBase64(qEnvironmentVariable("GIFPARTY_UPDATE_KEY", Signature::ReleaseKey).toLatin1()); // local testing
+            if (inPlace() && !file.isEmpty() && !Signature::genuine((o["tag_name"].toString() + ' ' + fileName() + ' ' + digest).toUtf8(), QByteArray::fromBase64(signature.toLatin1()), key)) {
+                version.clear();
+                onChange();
+                if (loud) onSay(T("Новая версия не подписана автором, не ставлю", "The new version is not signed by the author, not installing it", "Нова версія не підписана автором, не встановлюю"));
+                return;
             }
             onChange();
             if (installNow) install();

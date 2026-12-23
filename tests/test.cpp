@@ -1,6 +1,7 @@
 // Two clients whose clocks differ by 700 ms must start the same link at the same real moment.
 #include "../library.h"
 #include "../net.h"
+#include "../signature.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QThread>
@@ -12,6 +13,21 @@ static void spin(int ms) {
     QEventLoop l;
     QTimer::singleShot(ms, &l, &QEventLoop::quit);
     l.exec();
+}
+
+static int testSignature() { // made with openssl
+    const QByteArray key = QByteArray::fromBase64("orkGJ/IDM5OGZsSsDzDWjU1QQI41yichgSVwcrUmx9zeMNoRi29oObK/XUGOJcy1qa50g7JWQSTCAqTF9eYVQCOKr2cxQ9Z/bE4VwEsiRsPQ59Xc7wJFRrmVpCBbhQ1+z38l2TjXz5vW1F3R1v1H0V1F9P2hN5VOh9YNJTJnB3SyYGrJRRM0Sx3FqhZHB3L+w3cbyJmtTgBslel6AJ9gCXkjT53X+LV12xLx2rRiEg3XuGkCYCyJYh20T5mr6RwFKvw/UJHz+3IaoSVfZg5GB+8LsNNJ/ovY3HfBh/8qNe53UatcAyVNKMtoU/0AviereX6lLDI8NpPeY99zCbIh1Q==");
+    const QByteArray good = QByteArray::fromBase64("l3cWuQZSagBSuytHQDVod9vCse0xPdhueOm68uctxI4efKeXbfi39FGx3IMVtw+cZNzKb+KVWDzSGaJ0KK3HYZXcfDvBArbaAXdh29+mqbxTfe6/7+pSG4CPi0TbGHgE5YHfzlLOOZjnSyVGVNrEZFnz4j2OX3lu5WLwqB2pVBoYrr9PML1lW2PbKz4icS4j/NbQAsFaNRb267x3VIaAEvtBh2OG9RV4HjNnXEwCLRubIVwKQQP70fnX6uDwmWzk9IAt02GsS4A1I8vMfa9YfCQVo6YLN4PjG7O3aIlchH3TP5m9SbpD6FxlhEmrf5sgxMv5N9GJM0iUEpsLvQ+Q8Q==");
+    CHECK(Signature::genuine("v1.2.3 a.exe sha256:00", good, key));
+    CHECK(!Signature::genuine("v1.2.4 a.exe sha256:00", good, key)); // an old signature does not fit a new version
+    CHECK(!Signature::genuine("v1.2.3 a.exe sha256:00", good, QByteArray::fromBase64(Signature::ReleaseKey)));
+    for (const QByteArray &bad : {QByteArray(), QByteArray(256, 0), QByteArray(255, 0) + '\1', key, good.chopped(1), good + good}) CHECK(!Signature::genuine("v1.2.3 a.exe sha256:00", bad, key));
+    for (int i = 0; i < good.size(); i += 51) {
+        QByteArray bad = good;
+        bad[i] = char(bad[i] ^ 1);
+        CHECK(!Signature::genuine("v1.2.3 a.exe sha256:00", bad, key));
+    }
+    return 0;
 }
 
 static int testLibrary() {
@@ -57,6 +73,7 @@ int main(int argc, char **argv) {
     CHECK(!urlAllowed(QUrl("http://192.168.1.1/")));
     CHECK(!urlAllowed(QUrl("file:///etc/passwd")));
 
+    CHECK(testSignature() == 0);
     CHECK(testLibrary() == 0);
 
     // Entrances end with the GIF standing still in its place; the one that wanders starts from its place and stays on the screen.
@@ -237,6 +254,16 @@ int main(int argc, char **argv) {
     QObject::connect(&big, &QWebSocket::connected, [&] { big.sendTextMessage(QString(100000, 'x')); });
     idle.open(url);
     big.open(url);
+    // One address behind the proxy cannot take every place; what it says itself about its address does not count.
+    int refused = 0;
+    std::vector<std::unique_ptr<QWebSocket>> crowd;
+    for (int i = 0; i < Server::MaxFromOne + 6; ++i) {
+        auto &s = *crowd.emplace_back(std::make_unique<QWebSocket>());
+        QObject::connect(&s, &QWebSocket::disconnected, [&] { ++refused; });
+        QNetworkRequest from(url);
+        from.setRawHeader("X-Forwarded-For", QByteArray::number(i) + ".1.1.1, " + (i < Server::MaxFromOne + 5 ? "203.0.113.7" : "203.0.113.8"));
+        s.open(from);
+    }
     // A server that accepts the connection and then goes silent.
     QWebSocketServer mute("mute", QWebSocketServer::NonSecureMode);
     CHECK(mute.listen(QHostAddress::LocalHost));
@@ -246,6 +273,8 @@ int main(int argc, char **argv) {
     c.open(QUrl(QString("ws://127.0.0.1:%1").arg(mute.serverPort())), "room");
     spin(1000);
     CHECK(bigDropped);
+    CHECK(refused == 5);
+    crowd.clear();
     CHECK(!idleDropped && !noticed);
     spin(12500);
     CHECK(idleDropped);

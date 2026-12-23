@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-websockets qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-imageformats layer-shell-qt ttf-dejavu python
+      - run: pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-websockets qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-imageformats layer-shell-qt ttf-dejavu python openssl vim
       - uses: actions/checkout@v7
       - name: Build and test
         env:
@@ -133,7 +133,8 @@ jobs:
         with:
           pattern: gifparty-*
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" gifparty-*.tar.gz gifparty-*.zip gifparty-setup.exe --title "GIF Party $GITHUB_REF_NAME" --generate-notes
+      # a draft: sign-release.sh signs it on the author's computer and publishes it
+      - run: gh release create --draft "$GITHUB_REF_NAME" gifparty-*.tar.gz gifparty-*.zip gifparty-setup.exe --title "GIF Party $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

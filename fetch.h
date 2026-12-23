@@ -142,7 +142,7 @@ private:
             done({{}, {}, T("yt-dlp не запустился", "yt-dlp did not start", "yt-dlp не запустилася")});
         });
         QTimer::singleShot(YtDlpDeadlineMs, p, [p] { p->kill(); });
-        p->start(exe, {"--ignore-config", "--no-playlist", "--no-progress", "--max-filesize", "50M", "-f",
+        p->start(exe, {"--ignore-config", "--use-extractors", "default,-generic", /* only sites it knows: a post may lead anywhere */ "--no-playlist", "--no-progress", "--max-filesize", "50M", "-f",
                        soundOnly ? "ba[ext=m4a]/ba/b[height<=480]" : "b[height<=720][ext=mp4]/b[height<=720]/ba[ext=m4a]/ba",
                        "-o", dir->filePath("media.%(ext)s"), "--", url.toString(QUrl::FullyEncoded)});
     }

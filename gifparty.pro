@@ -4,7 +4,7 @@ DEFINES += GIFPARTY_VERSION=\\\"$$VERSION\\\"
 CONFIG += c++20
 TARGET = gifparty
 SOURCES = main.cpp
-HEADERS = effects.h fetch.h hotkeys.h lang.h library.h net.h overlay.h screen.h server.h theme.h update.h widgets.h window.h
+HEADERS = effects.h fetch.h hotkeys.h lang.h library.h net.h overlay.h screen.h server.h signature.h theme.h update.h widgets.h window.h
 RESOURCES = gifparty.qrc
 
 linux {

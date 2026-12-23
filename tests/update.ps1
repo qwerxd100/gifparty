@@ -5,7 +5,11 @@ $www = Join-Path $env:RUNNER_TEMP 'update'; New-Item -ItemType Directory -Force 
 Copy-Item $Setup $www/gifparty-setup.exe
 $sum = (Get-FileHash $Setup -Algorithm SHA256).Hash.ToLower()
 $asset = @{ name = 'gifparty-setup.exe'; browser_download_url = 'http://127.0.0.1:18099/gifparty-setup.exe'; digest = "sha256:$sum" }
-@{ tag_name = 'v99.0.0'; assets = @($asset) } | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii $www/latest.json
+$rsa = [Security.Cryptography.RSA]::Create(3072)
+$text = [Text.Encoding]::ASCII.GetBytes("v99.0.0 gifparty-setup.exe sha256:$sum")
+$sig = [Convert]::ToBase64String($rsa.SignData($text, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1))
+$env:GIFPARTY_UPDATE_KEY = [Convert]::ToBase64String($rsa.ExportParameters($false).Modulus)
+@{ tag_name = 'v99.0.0'; body = "<!-- gifparty-setup.exe $sig -->"; assets = @($asset) } | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii $www/latest.json
 $web = Start-Process python -ArgumentList '-m','http.server','18099','--bind','127.0.0.1','--directory',$www -PassThru -WindowStyle Hidden
 $env:GIFPARTY_ALLOW_HTTP = '1'
 $env:GIFPARTY_UPDATE_URL = 'http://127.0.0.1:18099/latest.json'

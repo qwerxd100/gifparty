@@ -2,10 +2,12 @@
 #include "effects.h"
 #include <QElapsedTimer>
 #include <QHash>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QNetworkRequest>
 #include <QPointF>
 #include <QRandomGenerator>
 #include <QSet>
@@ -75,6 +77,7 @@ public:
     static constexpr int BarrierMs = 5000;    // how long the first ready client waits for the others
     static constexpr int MaxWaitMs = 120000;  // nobody is ready
     static constexpr int MaxPeers = 500;
+    static constexpr int MaxFromOne = 32; // connections from one address: one person must not take all the places
     static constexpr qint64 MaxQueuedBytes = 512 * 1024 * 1024; // for everyone together; server/install.sh allows 1 GB
     static constexpr int MaxPictureBytes = 150 * 1024, MinPictureGapMs = 200; // of a shared screen
     static constexpr int MaxListed = 50;   // people named in one channel
@@ -99,7 +102,7 @@ public:
     QString error() const { return ws.errorString(); }
 
 private:
-    struct Peer { QString channel; qint64 lastPlay = -MinPlayGapMs; qint64 lastSeen = 0;
+    struct Peer { QString from, channel; qint64 lastPlay = -MinPlayGapMs; qint64 lastSeen = 0;
                   int id = 0; QString name; int w = 0, h = 0; bool share = false; int watching = 0, watchers = 0; qint64 lastPicture = 0; QList<int> own; qint64 second = 0; int moves = 0; };
     struct Round { QString channel; QSet<QWebSocket *> waiting; bool counting = false; };
 
@@ -109,7 +112,14 @@ private:
             s->deleteLater();
             return;
         }
+        const QString from = origin(*s);
+        if (!from.isEmpty() && std::count_if(peers.cbegin(), peers.cend(), [&](const Peer &p) { return p.from == from; }) >= MaxFromOne) {
+            s->abort();
+            s->deleteLater();
+            return;
+        }
         setLimits(*s);
+        peers[s].from = from;
         peers[s].lastSeen = clock.elapsed();
         peers[s].id = ++lastPerson;
         QObject::connect(s, &QWebSocket::textMessageReceived, &ws, [this, s](const QString &m) {
@@ -134,6 +144,16 @@ private:
             countWatchers(gone.channel);
             s->deleteLater();
         });
+    }
+
+    // The address behind the proxy on this machine; for IPv6 the network, a home has all of it. Empty: this machine itself.
+    static QString origin(const QWebSocket &s) {
+        QHostAddress a = s.peerAddress();
+        if (a.isLoopback()) a = QHostAddress(QString::fromLatin1(s.request().rawHeader("X-Forwarded-For").split(',').last().trimmed()));
+        bool v4 = false;
+        if (const quint32 ip = a.toIPv4Address(&v4); v4) return QHostAddress(ip).toString();
+        const Q_IPV6ADDR ip = a.toIPv6Address();
+        return a.isNull() ? QString() : QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(ip.c), 8).toHex());
     }
 
     void handle(QWebSocket *s, const QJsonObject &m) {

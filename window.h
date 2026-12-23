@@ -1401,6 +1401,7 @@ private:
         if (!maySend()) return;
         const QUrl url = toUrl(text);
         if (!urlAllowed(url)) return say(T("Нужна ссылка, которая начинается с https://", "The link must start with https://", "Потрібне посилання, що починається з https://"));
+        if (url.toString(QUrl::FullyEncoded).size() > MaxTextBytes - 1000) return say(T("Ссылка слишком длинная", "The link is too long", "Посилання задовге")); // the server drops longer messages
         const QString fromUrl = url.fileName().isEmpty() ? url.host() : url.fileName();
         client.play(url, name.isEmpty() ? fromUrl : name, look(soundOnly));
         sinceSent.start();

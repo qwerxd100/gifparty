@@ -75,6 +75,7 @@ public:
     static constexpr int BarrierMs = 5000;    // how long the first ready client waits for the others
     static constexpr int MaxWaitMs = 120000;  // nobody is ready
     static constexpr int MaxPeers = 500;
+    static constexpr qint64 MaxQueuedBytes = 512 * 1024 * 1024; // for everyone together; server/install.sh allows 1 GB
     static constexpr int MaxPictureBytes = 150 * 1024, MinPictureGapMs = 200; // of a shared screen
     static constexpr int MaxListed = 50;   // people named in one channel
     static constexpr int LeadMs = 300;     // time for "start" to reach everyone
@@ -86,7 +87,7 @@ public:
         clock.start();
         QObject::connect(&reaper, &QTimer::timeout, &ws, [this] {
             for (auto *s : peers.keys())
-                if (clock.elapsed() - peers[s].lastSeen > SilentMs) s->abort();
+                if (clock.elapsed() - peers[s].lastSeen > SilentMs || s->bytesToWrite() > 4 * MaxFileBytes) s->abort(); // gone, or never reads
         });
         reaper.start(2000);
         QObject::connect(&ws, &QWebSocketServer::newConnection, &ws, [this] {
@@ -127,11 +128,10 @@ private:
         });
         QObject::connect(s, &QWebSocket::disconnected, &ws, [this, s] {
             const Peer gone = peers.take(s);
-            const QString ch = gone.channel;
             for (int id : rounds.keys()) ready(s, id, false);
-            for (int id : gone.own) broadcast(ch, {{"t", "stop"}, {"id", id}}); // nobody is left to take them off the others' screens
-            announce(ch);
-            countWatchers(ch);
+            for (int id : gone.own) broadcast(gone.channel, {{"t", "stop"}, {"id", id}}); // nobody is left to take them off the others' screens
+            announce(gone.channel);
+            countWatchers(gone.channel);
             s->deleteLater();
         });
     }
@@ -159,11 +159,10 @@ private:
             if (t == "move" && tooMany(p)) return;
             QJsonObject out{{"t", t}, {"id", m["id"].toInt()}};
             if (t == "move") for (const char *k : {"x", "y"}) out[k] = std::clamp(m[k].toDouble(), 0.0, 1.0);
-            for (auto *peer : members(p.channel)) if (peer != s) peer->sendTextMessage(pack(out));
+            broadcast(p.channel, out, s);
         } else if (t == "seek" && p.own.contains(m["id"].toInt())) {
             if (tooMany(p)) return;
-            const QJsonObject out{{"t", t}, {"id", m["id"].toInt()}, {"paused", m["paused"].toBool()}, {"pos", std::max<qint64>(0, m["pos"].toInteger())}};
-            for (auto *peer : members(p.channel)) if (peer != s) peer->sendTextMessage(pack(out));
+            broadcast(p.channel, {{"t", t}, {"id", m["id"].toInt()}, {"paused", m["paused"].toBool()}, {"pos", std::max<qint64>(0, m["pos"].toInteger())}}, s);
         } else if (t == "play" && urlAllowed(QUrl(m["url"].toString()))) {
             launch(s, m, {});
         }
@@ -189,6 +188,9 @@ private:
         auto to = members(p.channel);
         if (const int only = m["to"].toInt()) // the sender takes part too: it learns when the GIF starts
             to.removeIf([&](QWebSocket *peer) { return peer != s && peers[peer].id != only; });
+        qint64 queued = file.size() * to.size(); // one crowded channel must not take all the memory
+        for (auto it = peers.cbegin(); it != peers.cend(); ++it) queued += it.key()->bytesToWrite();
+        if (queued > MaxQueuedBytes) return;
         rounds[id] = {p.channel, QSet<QWebSocket *>(to.begin(), to.end())};
         for (auto *peer : to) {
             out["mine"] = peer == s;
@@ -203,9 +205,8 @@ private:
         p.w = std::clamp(m["w"].toInt(), 0, 20000);
         p.h = std::clamp(m["h"].toInt(), 0, 20000);
         p.share = m["share"].toBool();
-        const QString ch = p.channel;
-        announce(ch);
-        countWatchers(ch);
+        announce(p.channel);
+        countWatchers(p.channel);
     }
     // Pictures of a screen go only to those who look at it, and only while its owner allows it.
     void picture(QWebSocket *s, const QByteArray &jpeg) {
@@ -248,8 +249,8 @@ private:
             if (it->channel == ch) r << it.key();
         return r;
     }
-    void broadcast(const QString &ch, const QJsonObject &m) {
-        for (auto *s : members(ch)) s->sendTextMessage(pack(m));
+    void broadcast(const QString &ch, const QJsonObject &m, QWebSocket *except = nullptr) {
+        for (auto *s : members(ch)) if (s != except) s->sendTextMessage(pack(m));
     }
     void announce(const QString &ch) {
         if (ch.isEmpty()) return;
@@ -292,14 +293,14 @@ public:
         clock.start();
         setLimits(ws);
         pinger.setInterval(2000);
-        retry.setInterval(3000);
         retry.setSingleShot(true);
         QObject::connect(&pinger, &QTimer::timeout, &ws, [this] {
             if (now() - lastPong > SilentMs) ws.abort(); // sleep, Wi-Fi change: TCP itself takes minutes to notice
             else ping();
         });
-        QObject::connect(&retry, &QTimer::timeout, &ws, [this] { ws.open(url); });
+        QObject::connect(&retry, &QTimer::timeout, &ws, [this] { dial(); });
         QObject::connect(&ws, &QWebSocket::connected, &ws, [this] {
+            retry.stop();
             samples.clear();
             lastPong = now();
             introduce("join");
@@ -312,12 +313,12 @@ public:
             watching = 0;
             if (onWatched) onWatched(0);
             if (onPeers) onPeers(0);
-            retry.start();
+            retry.start(3000);
         });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-        QObject::connect(&ws, &QWebSocket::errorOccurred, &ws, [this] { retry.start(); });
+        QObject::connect(&ws, &QWebSocket::errorOccurred, &ws, [this] { retry.start(3000); });
 #else // Ubuntu 24.04
-        QObject::connect(&ws, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::error), &ws, [this] { retry.start(); });
+        QObject::connect(&ws, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::error), &ws, [this] { retry.start(3000); });
 #endif
         QObject::connect(&ws, &QWebSocket::textMessageReceived, &ws, [this](const QString &m) { handle(unpack(m), {}); });
         QObject::connect(&ws, &QWebSocket::binaryFrameReceived, &ws, [this] { lastPong = std::max(lastPong, now()); });
@@ -331,9 +332,7 @@ public:
     void open(const QUrl &server, const QString &ch) {
         url = server;
         channel = ch;
-        ws.abort();
-        retry.stop();
-        ws.open(url);
+        dial();
     }
     void close() {
         channel.clear();
@@ -358,7 +357,8 @@ public:
     }
     void sendFile(const QByteArray &bytes, const QString &name, const Look &look) {
         ws.sendBinaryMessage(pack(describe(name, look)).toUtf8() + '\n' + bytes);
-        lastPong = now() + bytes.size() / 50; // pings wait behind the upload: allow for a 50 KB/s uplink
+        lastUpload = now();
+        lastPong = lastUpload + bytes.size() / 50; // pings wait behind the upload: allow for a 50 KB/s uplink
     }
     void ready(int id, bool ok = true) { send({{"t", "ready"}, {"id", id}, {"ok", ok}}); }
     // Only for what this client has sent: the server ignores the rest.
@@ -371,6 +371,11 @@ public:
 private:
     struct Sample { qint64 rtt, offset; };
 
+    void dial() {
+        ws.abort();
+        retry.start(30000); // a server may take the connection and never answer
+        ws.open(url);
+    }
     void send(const QJsonObject &o) { ws.sendTextMessage(pack(o)); }
     static QJsonObject describe(const QString &name, const Look &l) {
         return {{"name", name.left(100)}, {"sound", l.soundOnly}, {"size", l.size}, {"x", l.pos.x()}, {"y", l.pos.y()}, {"to", l.to}, {"effect", l.effect}};
@@ -380,7 +385,7 @@ private:
         const QString t = m["t"].toString();
         if (t == "pong") {
             const qint64 sent = m["c"].toInteger(), got = now();
-            lastPong = got;
+            if (sent > lastUpload) lastPong = got; // an earlier ping did not wait behind the upload
             samples << Sample{got - sent, m["s"].toInteger() - (sent + got) / 2};
             // Only recent samples: the two clocks drift apart over hours.
             if (samples.size() > 8) samples.removeFirst();
@@ -422,7 +427,7 @@ private:
     QUrl url;
     QString channel;
     QList<Sample> samples;
-    qint64 lastPong = 0;
+    qint64 lastPong = 0, lastUpload = 0;
     int watching = 0;
     QTimer pinger, retry;
     QWebSocket ws;

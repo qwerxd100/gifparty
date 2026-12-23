@@ -9,7 +9,6 @@
 #include <QScreen>
 #include <QScreenCapture>
 #include <QTimer>
-#include <QElapsedTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <functional>
@@ -27,7 +26,10 @@ public:
 
     ScreenSource() {
         timer.setInterval(GapMs);
-        connect(&timer, &QTimer::timeout, this, [this] { if (scr) give(scr->grabWindow(0).toImage()); });
+        connect(&timer, &QTimer::timeout, this, [this] {
+            if (live) give(live->sink.videoFrame().toImage()); // the newest one: a still screen sends no more
+            else if (scr) give(scr->grabWindow(0).toImage());
+        });
     }
     void open(QScreen *screen) {
         scr = screen;
@@ -35,11 +37,6 @@ public:
         live = std::make_unique<Live>();
         live->session.setScreenCapture(&live->capture);
         live->session.setVideoSink(&live->sink);
-        connect(&live->sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &f) {
-            if (!wanted || (last.isValid() && last.elapsed() < GapMs)) return;
-            last.start();
-            give(f.toImage());
-        });
         connect(&live->capture, &QScreenCapture::errorOccurred, this, [this] {
             QTimer::singleShot(0, this, [this] { close(); if (onRefused) onRefused(); }); // later: it is still reporting
         });
@@ -51,11 +48,7 @@ public:
         live.reset();
         scr = nullptr;
     }
-    void want(bool on) {
-        wanted = on;
-        if (on && scr && !asksFirst()) timer.start();
-        else timer.stop();
-    }
+    void want(bool on) { on ? timer.start() : timer.stop(); }
 
     // From the network, so it is measured before it is unpacked.
     static QImage read(const QByteArray &jpeg) {
@@ -71,7 +64,7 @@ private:
     struct Live { QScreenCapture capture; QVideoSink sink; QMediaCaptureSession session; };
 
     void give(const QImage &img) {
-        if (img.isNull() || !wanted || !onPicture) return;
+        if (img.isNull() || !onPicture) return;
         QByteArray jpeg;
         QBuffer b(&jpeg);
         b.open(QIODevice::WriteOnly);
@@ -79,8 +72,6 @@ private:
     }
 
     QPointer<QScreen> scr;
-    bool wanted = false;
     QTimer timer;
-    QElapsedTimer last;
     std::unique_ptr<Live> live;
 };

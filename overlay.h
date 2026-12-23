@@ -26,7 +26,7 @@ inline void showOnTop(QWidget *win, QScreen *scr, const QRect &at) {
     win->setScreen(scr);
     win->setGeometry(at.translated(scr->geometry().topLeft()));
 #ifdef HAVE_LAYER_SHELL
-    if (QGuiApplication::platformName() == "wayland") { // Wayland ignores "stay on top" and positions
+    if (QGuiApplication::platformName() .startsWith("wayland")) { // Wayland ignores "stay on top" and positions
         using LayerShellQt::Window;
         win->winId();
         auto *w = Window::get(win->windowHandle());
@@ -62,7 +62,8 @@ public:
         QRegion open;
         for (const auto &[id, rect] : gifs) open += rect;
         setMask(open);
-        if (!isVisible() || screen() != scr) showOnTop(this, scr, QRect(QPoint(), scr->size()));
+        if (screen() != scr) hide(); // a layer-shell window stays on the screen it was opened on
+        if (!isVisible()) showOnTop(this, scr, QRect(QPoint(), scr->size()));
         update();
     }
 
@@ -71,9 +72,8 @@ protected:
     void mousePressEvent(QMouseEvent *e) override {
         for (auto it = gifs.crbegin(); it != gifs.crend(); ++it) {
             if (!it->second.contains(e->pos())) continue;
-            const int id = it->first;
             if (e->button() != Qt::LeftButton) return;
-            held = id;
+            held = it->first;
             from = e->pos() - it->second.topLeft();
             return setCursor(Qt::ClosedHandCursor);
         }
@@ -126,7 +126,7 @@ public:
             auto *sink = new QVideoSink(this);
             player->setVideoSink(sink);
             connect(sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &f) {
-                if (f.isValid() && (begun || onPreview)) setFrame(f.toImage());
+                if (f.isValid() && (onPreview || (begun && !this->look.soundOnly))) setFrame(f.toImage());
             });
             connect(player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus s) {
                 if (s == QMediaPlayer::EndOfMedia || s == QMediaPlayer::InvalidMedia) finish();
@@ -163,18 +163,17 @@ public:
             movie->start();
             setFrame(frame); // a still picture sends no further frames
             if (movie->state() == QMovie::NotRunning && frame.isNull()) return finish();
-            if (gifMs) QTimer::singleShot(gifMs, this, [this] { finish(); });
         } else {
             // A short clip without sound is a GIF in all but name.
             if (!player->hasAudio() && player->duration() > 0 && player->duration() < (gifMs ? gifMs : 60000)) {
                 player->setLoops(QMediaPlayer::Infinite);
                 looped = true;
-                if (gifMs) QTimer::singleShot(gifMs, this, [this] { finish(); });
             }
             if (lateMs > 100 && lateMs < player->duration()) player->setPosition(lateMs);
             player->play();
             setFrame(frame);
         }
+        if (gifMs && endless()) QTimer::singleShot(gifMs, this, [this] { finish(); });
     }
     bool endless() const { return movie || looped; } // does not end by itself
     // A video or a sound that has a length: can be paused and moved to another moment.
@@ -183,12 +182,16 @@ public:
     qint64 position() const { return player ? player->position() : 0; }
     qint64 duration() const { return player ? player->duration() : 0; }
     void seek(bool pause, qint64 ms) {
-        if (!seekable()) return;
+        if (!player || !begun || player->duration() <= 0) return; // also a clip that loops here: the sender's limit may differ
         player->setPosition(std::clamp<qint64>(ms, 0, player->duration()));
         pause ? player->pause() : player->play();
     }
     void setVolume(float v) { if (audio) audio->setVolume(v); }
-    void finish() { hide(); deleteLater(); }
+    void finish() {
+        begun = false; // a late frame would show it again
+        hide();
+        deleteLater();
+    }
 
 protected:
     void paintEvent(QPaintEvent *) override {

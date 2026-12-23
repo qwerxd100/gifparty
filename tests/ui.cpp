@@ -95,6 +95,8 @@ struct UiTest {
         CHECK(w.status->text().contains("не GIF"));
         w.playLink("ftp://example.com/a.gif", false);
         CHECK(w.status->text().contains("https"));
+        w.playLink("https://example.com/" + QString(4200, 'a'), false); // the server would end the connection
+        CHECK(w.status->text().contains("длинная"));
 
         // Links as people paste them.
         CHECK(MainWindow::isLink("tenor.com/view/cat-gif-1") && MainWindow::isLink(gif) && !MainWindow::isLink("funny cat"));

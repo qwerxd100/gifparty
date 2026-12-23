@@ -29,8 +29,8 @@ public:
             "audio/mpeg", "audio/ogg", "audio/x-vorbis+ogg", "audio/x-opus+ogg", "audio/x-wav", "audio/vnd.wave",
             "audio/wav", "audio/mp4", "audio/flac"};
         const QString mime = QMimeDatabase().mimeTypeForData(data).name();
-        if (mime == "application/octet-stream" && data.mid(4, 4) == "ftyp") return "video/mp4"; // avc1, dash and other names the database lacks
-        return ok.contains(mime) ? mime : QString();
+        if (ok.contains(mime)) return mime;
+        return data.mid(4, 4) == "ftyp" && !mime.startsWith("image/") ? "video/mp4" : QString(); // avc1, dash and other names the database lacks
     }
 
     void get(const QUrl &url, bool soundOnly, Done done) {

@@ -1,5 +1,5 @@
 QT += widgets network websockets multimedia svg
-VERSION = 1.7.1
+VERSION = 1.7.2
 DEFINES += GIFPARTY_VERSION=\\\"$$VERSION\\\"
 CONFIG += c++20
 TARGET = gifparty

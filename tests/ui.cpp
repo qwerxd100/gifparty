@@ -394,8 +394,9 @@ struct UiTest {
         w.playRandom("Мемы"); // two cards there, never the one that was last
         CHECK(until([&] { return w.items.size() == 1 && w.library.view("recent").first().url != lastUrl; }));
         w.clearScreen();
-        CHECK(MainWindow::command({"--random", "a'b \"c\""}, false).endsWith(R"( '--random' 'a'\''b "c"')"));
-        CHECK(MainWindow::command({"--random", "a \"c\""}, true).endsWith(R"( "--random" "a \"c\""; })"));
+        const QString shell = MainWindow::command({"--random", "a'b \"c\""}, false), niri = MainWindow::command({"--random", "a \"c\""}, true);
+        const bool quoted = shell.endsWith(R"( '--random' 'a'\''b "c"')") && niri.endsWith(R"( "--random" "a \"c\""; })"); // outside CHECK: MSVC cannot print such text
+        CHECK(quoted);
         w.settings.setValue("keys/again", "F7");
         w.change(card, [](Card &k) { k.hotkey = "F7"; });
         w.freeKeys("F7"); // one key does one thing
